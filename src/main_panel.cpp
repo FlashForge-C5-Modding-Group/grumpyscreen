@@ -42,14 +42,14 @@ MainPanel::MainPanel(KWebSocketClient &websocket,
   , tabview(lv_tabview_create(lv_scr_act(), LV_DIR_LEFT, tab_bar_w()))
   , main_tab(lv_tabview_add_tab(tabview, " "))
   , filament_tab(NULL)
+  , print_tab(lv_tabview_add_tab(tabview, " "))
   , console_tab(lv_tabview_add_tab(tabview, " "))
   , console_panel(ws, lock, console_tab)
   , setting_tab(lv_tabview_add_tab(tabview, " "))
   , setting_panel(websocket, lock, setting_tab)
   , main_cont(create_screen(main_tab))  // fills the tab: it is the page
   , print_status_panel(websocket, lock, main_cont)
-  // Its own overlay, opened by the Print button, not a navigation tab
-  , print_panel(ws, lock, print_status_panel, mmu)
+  , print_panel(ws, lock, print_status_panel, mmu, print_tab)
   , numpad(Numpad(main_cont))
   , extruder_panel(ws, lock, numpad)
   , prompt_panel(websocket, lock, main_cont, print_status_panel)
@@ -63,7 +63,6 @@ MainPanel::MainPanel(KWebSocketClient &websocket,
   , extrude_btn(actions_cont, Icons::EXTRUDE_IMG, "Extruder", &MainPanel::_handle_extrude_cb, this)
   , action_btn(actions_cont, Icons::FAN, "Fans", &MainPanel::_handle_fanpanel_cb, this)
   , led_btn(actions_cont, Icons::LIGHT_IMG, "LED", &MainPanel::_handle_ledpanel_cb, this)
-  , print_btn(actions_cont, Icons::PRINT, "Print", &MainPanel::_handle_print_cb, this)
   , emergency_btn(tabview, Icons::EMERGENCY, "Stop", &MainPanel::_handle_emergency_cb, this,
                   "Emergency Stop", "Do you want to emergency stop?",
                   {"Back", "Emergency Stop"})
@@ -127,7 +126,7 @@ void MainPanel::set_klipper_ready(bool ready) {
       button->disable();
     }
   }
-  update_print_button();
+  update_print_tab();
   for (const auto &sensor : sensors) {
     sensor.second->set_enabled(ready);
   }
@@ -146,13 +145,15 @@ void MainPanel::set_klipper_ready(bool ready) {
   }
 }
 
-void MainPanel::update_print_button() {
+void MainPanel::update_print_tab() {
+  auto *buttons = lv_tabview_get_tab_btns(tabview);
+  const auto index = lv_obj_get_index(print_tab);
   if (klipper_ready && !PrintPanel::printer_busy()) {
-    print_btn.enable();
+    lv_btnmatrix_clear_btn_ctrl(buttons, index, LV_BTNMATRIX_CTRL_DISABLED);
   } else {
-    print_btn.disable();
-    if (!lv_obj_has_flag(print_panel.get_container(), LV_OBJ_FLAG_HIDDEN)) {
-      print_panel.background();
+    lv_btnmatrix_set_btn_ctrl(buttons, index, LV_BTNMATRIX_CTRL_DISABLED);
+    if (lv_tabview_get_tab_act(tabview) == index) {
+      show_home();
     }
   }
 }
@@ -246,7 +247,7 @@ void MainPanel::init(json &j) {
   fit_chart_range();
   auto fans = State::get_instance()->get_display_fans();
   print_status_panel.init(fans);
-  update_print_button();
+  update_print_tab();
   if (mmu_panel != NULL) {
     mmu_panel->init_state();
   }
@@ -272,7 +273,7 @@ void MainPanel::consume(json &j) {
 
   json &pstat_state = j["/params/0/print_stats/state"_json_pointer];
   if (!pstat_state.is_null()) {
-    update_print_button();
+    update_print_tab();
     if (klipper_ready && pstat_state.template get<std::string>() != "printing") {
       homing_btn.enable();
       extrude_btn.enable();
@@ -299,6 +300,9 @@ const lv_img_dsc_t *MainPanel::tab_icon(uint16_t id) const {
   auto is = [id](lv_obj_t *tab) { return tab != NULL && lv_obj_get_index(tab) == id; };
   if (is(main_tab)) {
     return Icons::NAV_HOME;
+  }
+  if (is(print_tab)) {
+    return Icons::PRINT;
   }
   if (is(filament_tab)) {
     return filament_is_mmu ? Icons::NAV_SPOOL : Icons::NAV_SPOOLMAN;
@@ -386,6 +390,14 @@ void MainPanel::_tabview_event_cb(lv_event_t *e) {
     self->print_status_panel.background();
     self->numpad.background();
 
+    if (idx == lv_obj_get_index(self->print_tab)) {
+        if (!self->klipper_ready || PrintPanel::printer_busy()) {
+            self->update_print_tab();
+            return;
+        }
+        self->print_panel.foreground();
+        return;
+    }
     self->print_panel.background();
     if (self->filament_tab != NULL && idx == lv_obj_get_index(self->filament_tab) &&
         !self->filament_is_mmu && self->spoolman_available) {
@@ -438,7 +450,7 @@ void MainPanel::create_panel() {
   lv_obj_set_style_bg_color(lv_scr_act(), col(BG), 0);
   lv_obj_set_style_bg_color(tabview, col(BG), 0);
   lv_obj_set_style_bg_opa(tabview, LV_OPA_COVER, 0);
-  for (lv_obj_t *tab : {main_tab, console_tab, setting_tab, filament_tab}) {
+  for (lv_obj_t *tab : {main_tab, print_tab, console_tab, setting_tab, filament_tab}) {
     if (tab == NULL) {
       continue;
     }
@@ -454,7 +466,7 @@ void MainPanel::create_panel() {
   // occupy only the page to the right of the shared navigation strip.
   for (auto *panel : {homing_panel.get_container(), extruder_panel.get_container(),
                       fan_panel.get_container(), led_panel.get_container(),
-                      print_status_panel.get_container(), print_panel.get_container()}) {
+                      print_status_panel.get_container()}) {
     lv_obj_set_width(panel, lv_disp_get_hor_res(NULL) - tab_bar_w());
     lv_obj_align(panel, LV_ALIGN_TOP_RIGHT, 0, 0);
   }
@@ -527,14 +539,6 @@ void MainPanel::handle_emergency_cb(lv_event_t *event) {
   }
 }
 
-void MainPanel::handle_print_cb(lv_event_t *event) {
-  if (lv_event_get_code(event) == LV_EVENT_CLICKED && klipper_ready && !PrintPanel::printer_busy()) {
-    LOG_TRACE("clicked print");
-    print_panel.foreground();
-    lv_obj_move_foreground(print_panel.get_container());
-  }
-}
-
 void MainPanel::create_main(lv_obj_t * parent) {
   lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_ROW_WRAP);
 
@@ -548,7 +552,7 @@ void MainPanel::create_main(lv_obj_t * parent) {
   lv_obj_set_grid_cell(actions_cont, LV_GRID_ALIGN_STRETCH, 1, 1, LV_GRID_ALIGN_STRETCH, 0, 2);
   lv_obj_set_flex_flow(actions_cont, LV_FLEX_FLOW_COLUMN);
   for (ButtonContainer *b : {&homing_btn, &extrude_btn, &action_btn,
-                             &led_btn, &print_btn}) {
+                             &led_btn}) {
     b->use_plain();
     lv_obj_set_width(b->get_container(), LV_PCT(100));
     lv_obj_set_height(b->get_container(), 0);
@@ -623,11 +627,23 @@ void MainPanel::create_main(lv_obj_t * parent) {
 
 void MainPanel::create_sensors(json &temp_sensors) {
   std::lock_guard<std::mutex> lock(lv_lock);
-  sensors.clear();
+  sensors.clear();  // before their rows, which hold the sensors' widgets
+  for (auto *row : sensor_rows) {
+    lv_obj_del(row);
+  }
+  sensor_rows.clear();
   const int compact_range = FULL_TAB_BAR_W - COMPACT_TAB_BAR_W;
   const int compact_amount = reclaimed_tab_bar_w();
-  // Three readings fit the top row; additional sensors remain reachable by scrolling.
-  const bool many_sensors = temp_sensors.size() > 3;
+  // More than two readings pair up side by side where half the column still
+  // has room for a name and both temperatures. Three rows fit the top of the
+  // page; additional rows remain reachable by scrolling.
+  constexpr lv_coord_t min_paired_w = 240;
+  lv_obj_update_layout(temp_cont);
+  const lv_coord_t half_w = (lv_obj_get_content_width(temp_cont) -
+                             lv_obj_get_style_pad_column(temp_cont, 0)) / 2;
+  const bool paired = temp_sensors.size() > 2 && half_w >= min_paired_w;
+  const size_t rows = paired ? (temp_sensors.size() + 1) / 2 : temp_sensors.size();
+  const bool many_sensors = rows > 3;
   if (many_sensors) {
     lv_obj_add_flag(temp_cont, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(temp_cont, LV_DIR_VER);
@@ -635,6 +651,27 @@ void MainPanel::create_sensors(json &temp_sensors) {
   } else {
     lv_obj_clear_flag(temp_cont, LV_OBJ_FLAG_SCROLLABLE);
   }
+  const auto size_row = [&](lv_obj_t *row) {
+    if (many_sensors && paired) {
+      lv_obj_set_height(row, LV_SIZE_CONTENT);  // two-line cards size the row
+    } else if (many_sensors) {
+      const int compact_trim = 2 * compact_amount / compact_range;
+      lv_obj_set_height(row, scale_r(34) - compact_trim);
+    } else {
+      lv_obj_set_height(row, 0);
+      lv_obj_set_flex_grow(row, 1);
+      lv_obj_set_style_min_height(row, scale_r(30), 0);
+    }
+  };
+  const auto add_cell = [&](lv_obj_t *row) {
+    auto *cell = lv_obj_create(row);
+    lv_obj_add_style(cell, &styles().row, 0);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(cell, 0, LV_PCT(100));
+    lv_obj_set_flex_grow(cell, 1);
+  };
+  size_t index = 0;
   for (auto &sensor : temp_sensors.items()) {
     std::string key = sensor.key();
     bool controllable = sensor.value()["controllable"].template get<bool>();
@@ -665,19 +702,36 @@ void MainPanel::create_sensors(json &temp_sensors) {
     lv_chart_series_t *temp_series =
       lv_chart_add_series(temp_chart, color_code, LV_CHART_AXIS_PRIMARY_Y);
 
-    auto sc = std::make_shared<SensorContainer>(ws, temp_cont, sensor_img,
+    lv_obj_t *parent = temp_cont;
+    if (paired) {
+      if (index % 2 == 0) {
+        auto *row = lv_obj_create(temp_cont);
+        lv_obj_add_style(row, &styles().row, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        size_row(row);
+        sensor_rows.push_back(row);
+      }
+      parent = sensor_rows.back();
+    }
+    auto sc = std::make_shared<SensorContainer>(ws, parent, sensor_img,
 			   display_name.c_str(), color_code, controllable, false, numpad, key,
         		   temp_chart, temp_series);
     sc->set_enabled(klipper_ready);
-    if (many_sensors) {
-      const int compact_trim = 2 * compact_amount / compact_range;
-      lv_obj_set_height(sc->get_sensor(), scale_r(34) - compact_trim);
-    } else {
-      lv_obj_set_height(sc->get_sensor(), 0);
+    if (paired) {
+      lv_obj_set_size(sc->get_sensor(), 0, many_sensors ? LV_SIZE_CONTENT : LV_PCT(100));
       lv_obj_set_flex_grow(sc->get_sensor(), 1);
-      lv_obj_set_style_min_height(sc->get_sensor(), scale_r(30), 0);
+      sc->compact();
+    } else {
+      size_row(sc->get_sensor());
     }
     sensors.insert({key, sc});
+    ++index;
+  }
+  // A lone last reading keeps the width of the pair above it.
+  if (paired && index % 2 != 0) {
+    add_cell(sensor_rows.back());
   }
 
   lv_obj_scroll_to_y(temp_cont, 0, LV_ANIM_OFF);
@@ -744,7 +798,7 @@ void MainPanel::ensure_filament_tab() {
   lv_obj_set_style_pad_all(filament_tab, 0, 0);
   layout_navigation();
   lv_tabview_set_act(tabview, lv_obj_get_index(active), LV_ANIM_OFF);
-  update_print_button();
+  update_print_tab();
 }
 
 void MainPanel::update_filament_tab() {

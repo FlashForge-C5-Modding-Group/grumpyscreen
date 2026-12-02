@@ -1088,19 +1088,16 @@ static void test_home_chart(MainPanel &main, lv_obj_t *home) {
   auto *extruder = lv_obj_get_parent(find_label(home, "Extruder"));
   auto *fans = lv_obj_get_parent(find_label(home, "Fans"));
   auto *led = lv_obj_get_parent(find_label(home, "LED"));
-  auto *print = lv_obj_get_parent(find_label(home, "Print"));
   assert(homing->coords.y1 == page->coords.y1 + Theme::gap());
   assert(homing->coords.x1 == extruder->coords.x1);
   assert(fans->coords.x1 == extruder->coords.x1 && led->coords.x1 == extruder->coords.x1);
-  assert(print->coords.x1 == extruder->coords.x1);
   assert(extruder->coords.y1 == homing->coords.y2 + 1 + Theme::gap());
   assert(fans->coords.y1 == extruder->coords.y2 + 1 + Theme::gap());
   assert(led->coords.y1 == fans->coords.y2 + 1 + Theme::gap());
-  assert(print->coords.y1 == led->coords.y2 + 1 + Theme::gap());
   assert(box->coords.x1 == page->coords.x1 + Theme::gap());
   assert(box->coords.x2 < homing->coords.x1);
-  assert(box->coords.y2 == print->coords.y2);
-  for (auto *button : {homing, extruder, fans, led, print}) {
+  assert(box->coords.y2 == led->coords.y2);
+  for (auto *button : {homing, extruder, fans, led}) {
     assert(lv_obj_get_height(button) >= Theme::touch_h());
     assert(lv_obj_get_height(lv_obj_get_child(button, 0)) <= Theme::action_icon_size());
   }
@@ -1108,7 +1105,7 @@ static void test_home_chart(MainPanel &main, lv_obj_t *home) {
   const auto bounds = box->coords;
 
   // Reconfiguring or scrolling sensor rows must leave the graph fixed below them.
-  for (int count : {3, 4, 8, 0, 3}) {
+  for (int count : {2, 3, 4, 8, 0, 3}) {
     json sensors = json::object();
     for (int i = 0; i < count; ++i) {
       sensors["extruder" + std::to_string(i)] = {
@@ -1122,14 +1119,56 @@ static void test_home_chart(MainPanel &main, lv_obj_t *home) {
       ++series_count;
     }
     assert(series_count == count);
-    if (count == 3) {
-      auto *first = lv_obj_get_parent(find_label(home, "Tool 0"));
-      auto *last = lv_obj_get_parent(find_label(home, "Tool 2"));
-      auto *readouts = lv_obj_get_parent(first);
+    // More than two readings pair up where half the column fits a reading
+    // (800px); the 480px column keeps one per row.
+    const bool paired = count > 2 && screen_width != 480;
+    // a reading's card is the tappable ancestor of its name
+    auto sensor_card = [&](const std::string &name) {
+      auto *obj = lv_obj_get_parent(find_label(home, name.c_str()));
+      while (!lv_obj_has_flag(obj, LV_OBJ_FLAG_CLICKABLE)) {
+        obj = lv_obj_get_parent(obj);
+      }
+      return obj;
+    };
+    auto *first = count > 0 ? sensor_card("Tool 0") : nullptr;
+    auto *readouts = first == nullptr ? nullptr
+        : paired ? lv_obj_get_parent(lv_obj_get_parent(first)) : lv_obj_get_parent(first);
+    if (count == 2 || (count == 3 && !paired)) {
+      // One reading per row.
+      auto *second = sensor_card("Tool 1");
+      auto *last = sensor_card("Tool " + std::to_string(count - 1));
       assert(readouts->coords.x1 == box->coords.x1 && readouts->coords.x2 == box->coords.x2);
+      assert(first->coords.x1 == readouts->coords.x1 && first->coords.x2 == readouts->coords.x2);
+      assert(second->coords.y1 > first->coords.y2 && second->coords.x1 == first->coords.x1);
       assert(first->coords.y1 >= readouts->coords.y1);
       assert(last->coords.y2 <= readouts->coords.y2);
       assert(!lv_obj_has_flag(readouts, LV_OBJ_FLAG_SCROLLABLE));
+    }
+    if (count == 3 && paired) {
+      auto *second = sensor_card("Tool 1");
+      auto *last = sensor_card("Tool 2");
+      assert(readouts->coords.x1 == box->coords.x1 && readouts->coords.x2 == box->coords.x2);
+      assert(first->coords.x1 == readouts->coords.x1 && second->coords.x2 == readouts->coords.x2);
+      assert(first->coords.y1 == second->coords.y1 && second->coords.x1 > first->coords.x2);
+      assert(std::abs(lv_obj_get_width(first) - lv_obj_get_width(second)) <= 1);
+      // A lone last reading stays in the left column, as wide as those above.
+      assert(last->coords.y1 > first->coords.y2 && last->coords.x1 == first->coords.x1);
+      assert(std::abs(lv_obj_get_width(last) - lv_obj_get_width(first)) <= 1);
+      assert(first->coords.y1 >= readouts->coords.y1);
+      assert(last->coords.y2 <= readouts->coords.y2);
+      // The name gets a line of its own, long enough for "Extruder 10", with
+      // the temperatures beneath it inside the card.
+      auto *name = find_label(first, "Tool 0");
+      const auto *font = lv_obj_get_style_text_font(name, 0);
+      assert(lv_obj_get_height(name) == lv_font_get_line_height(font));
+      lv_point_t text;
+      lv_txt_get_size(&text, "Extruder 10", font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+      assert(text.x <= lv_obj_get_content_width(name));
+      auto *temps = lv_obj_get_child(lv_obj_get_parent(name), 1);
+      assert(name->coords.y1 >= first->coords.y1 && temps->coords.y1 > name->coords.y2);
+      assert(temps->coords.y2 <= first->coords.y2);
+    }
+    if (count == 3) {
       // Showing the existing print chip does not add scrolling for three readings.
       auto *mini = lv_obj_get_child(readouts, 0);
       lv_obj_clear_flag(mini, LV_OBJ_FLAG_HIDDEN);
@@ -1138,8 +1177,11 @@ static void test_home_chart(MainPanel &main, lv_obj_t *home) {
       lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
       lv_obj_update_layout(home);
     }
-    if (count > 3) {
-      auto *readouts = lv_obj_get_parent(lv_obj_get_parent(find_label(home, "Tool 0")));
+    // Up to three rows fit; further rows scroll.
+    if (count == 4 && paired) {
+      assert(!lv_obj_has_flag(readouts, LV_OBJ_FLAG_SCROLLABLE));
+    }
+    if (count > 6 || (count > 3 && !paired)) {
       assert(lv_obj_has_flag(readouts, LV_OBJ_FLAG_SCROLLABLE));
       assert(lv_obj_get_scroll_bottom(readouts) > 0);
       lv_obj_scroll_to_y(readouts, LV_COORD_MAX, LV_ANIM_OFF);
@@ -1152,6 +1194,9 @@ static void test_home_chart(MainPanel &main, lv_obj_t *home) {
 
   // Keep the temperature keypad usable beside the narrow action column.
   auto *sensor = lv_obj_get_parent(find_label(home, "Tool 0"));
+  while (!lv_obj_has_flag(sensor, LV_OBJ_FLAG_CLICKABLE)) {
+    sensor = lv_obj_get_parent(sensor);  // the tappable card around the name
+  }
   lv_event_send(sensor, LV_EVENT_CLICKED, nullptr);
   auto *keypad = lv_obj_get_child(page, -1);
   lv_obj_update_layout(home);
@@ -1200,13 +1245,6 @@ static void test_home_actions(MainPanel &main, lv_obj_t *tabs) {
     assert(caption);
     auto *icon = lv_obj_get_child(lv_obj_get_parent(caption), 0);
     assert(lv_obj_check_type(icon, &lv_img_class));
-    if (screen_width == 480) {
-      // Five Home actions fill 272px, so their icons are bounded by the height
-      // left beside each label; they never outgrow the panels' icons.
-      assert(lv_obj_get_width(home_icon) <= lv_obj_get_width(icon) + 1);
-      assert(lv_obj_get_height(home_icon) <= lv_obj_get_height(icon) + 1);
-      return;
-    }
     assert(std::abs(lv_obj_get_width(icon) - lv_obj_get_width(home_icon)) <= 1);
     assert(std::abs(lv_obj_get_height(icon) - lv_obj_get_height(home_icon)) <= 1);
   };
@@ -1358,22 +1396,17 @@ static void test_navigation(KWebSocketClient &ws, std::mutex &lock) {
   test_home_actions(main, tabs);
   auto *buttons = lv_tabview_get_tab_btns(tabs);
   auto *pages = lv_tabview_get_content(tabs);
-  // Printing is a Home action that opens an overlay beside the navigation.
-  assert(lv_obj_get_child_cnt(pages) == 3);
-  auto *print_btn = lv_obj_get_parent(find_label(lv_obj_get_child(pages, 0), "Print"));
-  auto open_print = [&] {
-    lv_event_send(print_btn, LV_EVENT_CLICKED, nullptr);
-    lv_obj_update_layout(lv_scr_act());
-  };
-  open_print();
-  panel_root = lv_obj_get_child(lv_scr_act(), -1);
+  const auto print_index = lv_obj_get_child_cnt(pages) - 3;
+  auto *page = lv_obj_get_child(pages, print_index);
+  panel_root = lv_obj_get_child(page, 0);
+  assert(lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN));
+  assert(!find_label(tabs, "Print")); // printing is a nav icon, not a Home action
+  select_page(tabs, print_index);
   assert(!lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN));
-  assert(panel_root->coords.x1 == lv_obj_get_width(buttons));
-  assert(panel_root->coords.x2 == screen_width - 1);
   assert(lv_obj_is_visible(buttons));
   assert(requests.size() == 1 && requests.front().method == "server.files.list");
-  open_print();
-  assert(requests.size() == 1); // reopening does not reload
+  select_page(tabs, print_index);
+  assert(requests.size() == 1); // reselecting does not reload
   reply_files(file_list());
   auto *grid = lv_obj_get_parent(lv_obj_get_parent(label("part_0")));
   const int columns = screen_width == 480 ? 3 : 4;
@@ -1401,12 +1434,12 @@ static void test_navigation(KWebSocketClient &ws, std::mutex &lock) {
   auto stale = take("server.files.metadata");
   select_page(tabs, 0);
   assert(lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN));
-  assert(lv_obj_get_child_cnt(grid) == 0); // leaving the panel releases its cards
+  assert(lv_obj_get_child_cnt(grid) == 0); // leaving the tab releases its cards
   auto details = metadata();
   stale.callback(details);
   assert(requests.empty());
 
-  open_print();
+  select_page(tabs, print_index);
   reply_files(file_list(1));
   while (!requests.empty()) {
     reply("server.files.metadata", metadata());
@@ -1425,16 +1458,15 @@ static void test_navigation(KWebSocketClient &ws, std::mutex &lock) {
   assert(lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN));
   main.set_klipper_ready(false); // close the print-status overlay
   main.set_klipper_ready(true);
-  open_print();
+  select_page(tabs, print_index);
   stale = take("server.files.list");
   printer_state("printing");
   json update = {{"params", json::array({{{"print_stats", {{"state", "printing"}}}}})}};
   main.consume(update);
   assert(main.home_active());
-  assert(lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN)); // a print closes the browser
-  assert(lv_obj_has_state(print_btn, LV_STATE_DISABLED));
-  open_print();
-  assert(lv_obj_has_flag(panel_root, LV_OBJ_FLAG_HIDDEN)); // busy printers ignore Print
+  assert(lv_btnmatrix_has_btn_ctrl(buttons, print_index, LV_BTNMATRIX_CTRL_DISABLED));
+  select_page(tabs, print_index);
+  assert(main.home_active()); // the disabled Print item ignores pointer input
   auto listing = file_list();
   stale.callback(listing);
   assert(lv_obj_get_child_cnt(grid) == 0 && requests.empty());
@@ -1479,8 +1511,9 @@ int main(int argc, char **argv) {
     create_navigation(ws, lock);
     auto *tabs = navigation();
     auto *pages = lv_tabview_get_content(tabs);
-    lv_event_send(lv_obj_get_parent(find_label(lv_obj_get_child(pages, 0), "Print")), LV_EVENT_CLICKED, nullptr);
-    panel_root = lv_obj_get_child(lv_scr_act(), -1);
+    const auto print_index = lv_obj_get_child_cnt(pages) - 3;
+    select_page(tabs, print_index);
+    panel_root = lv_obj_get_child(lv_obj_get_child(pages, print_index), 0);
     json data;
     std::ifstream(fixture) >> data;
     json roots = json::array({{{"name", "gcodes"}, {"path", data["root"]}}});

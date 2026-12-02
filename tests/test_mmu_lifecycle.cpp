@@ -132,12 +132,6 @@ struct Fixture {
   bool disabled(int index) {
     return lv_btnmatrix_has_btn_ctrl(lv_tabview_get_tab_btns(tabs()), index, LV_BTNMATRIX_CTRL_DISABLED);
   }
-  // Printing is the Home page's Print button, not a navigation page.
-  bool print_disabled() {
-    auto *label = find_label(lv_obj_get_child(pages(), 0), "Print");
-    assert(label);
-    return lv_obj_has_state(lv_obj_get_parent(label), LV_STATE_DISABLED);
-  }
 };
 
 static json printer_status(const char *object) {
@@ -197,23 +191,24 @@ static const char *supported_object() {
 
 static void test_spoolman() {
   Fixture f;
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
-  auto *console_page = lv_obj_get_child(f.pages(), 1);
-  auto *settings_page = lv_obj_get_child(f.pages(), 2);
-  assert(f.print_disabled());
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
+  auto *print_page = lv_obj_get_child(f.pages(), 1);
+  auto *console_page = lv_obj_get_child(f.pages(), 2);
+  auto *settings_page = lv_obj_get_child(f.pages(), 3);
+  assert(f.disabled(1));
   assert(lv_obj_has_flag(browser(), LV_OBJ_FLAG_HIDDEN));
 
   f.init.websocket_connected(f.ws);
   reply("printer.info", {{"result", {{"state", "startup"}}}});
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
   assert(!pending("server.info") && !pending("printer.objects.list"));
 
   auto absent = start_ready(f, nullptr);
   auto off = components(false);
   absent.callback(off);
   finish_ready(f, nullptr);
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
-  assert(!f.print_disabled());
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
+  assert(!f.disabled(lv_obj_get_index(print_page)));
   disconnect(f);
 
   // A positive reply from a startup interrupted by a restart cannot add a slot.
@@ -221,24 +216,25 @@ static void test_spoolman() {
   disconnect(f);
   auto on = components(true);
   stale.callback(on);
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
   // Discard the old pending subscription; its generation is tested below too.
   auto stale_subscription = take("printer.objects.subscribe");
 
   auto detected = start_ready(f, nullptr);
   finish_ready(f, nullptr);
   select_page(f.tabs(), lv_obj_get_index(console_page));
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
   // Spoolman can be discovered after the printer subscription has completed.
   detected.callback(on);
-  assert(lv_obj_get_child_cnt(f.pages()) == 4);
+  assert(lv_obj_get_child_cnt(f.pages()) == 5);
   auto *page = lv_obj_get_child(f.pages(), 1);
   assert(lv_obj_get_parent(browser()) == page);
-  assert(lv_obj_get_index(console_page) == 2 && lv_obj_get_index(settings_page) == 3);
+  assert(lv_obj_get_index(print_page) == 2 && lv_obj_get_index(console_page) == 3);
+  assert(lv_obj_get_index(settings_page) == 4);
   assert(lv_tabview_get_tab_act(f.tabs()) == lv_obj_get_index(console_page));
-  assert(!f.disabled(1) && !f.print_disabled());
+  assert(!f.disabled(1) && !f.disabled(2));
   detected.callback(on);
-  assert(lv_obj_get_child_cnt(f.pages()) == 4); // No duplicate on repeat detection.
+  assert(lv_obj_get_child_cnt(f.pages()) == 5); // No duplicate on repeat detection.
 
   select_page(f.tabs(), 1);
   assert(lv_obj_is_visible(browser()));
@@ -246,7 +242,7 @@ static void test_spoolman() {
   disconnect(f);
   assert(f.main.home_active() && f.disabled(1));
   assert(lv_obj_get_child(f.pages(), 1) == page);
-  assert(lv_obj_get_child_cnt(f.pages()) == 4);
+  assert(lv_obj_get_child_cnt(f.pages()) == 5);
   auto initial = json{{"result", {{"status", printer_status(nullptr)}}}};
   stale_subscription.callback(initial);
   detected.callback(on);
@@ -256,7 +252,7 @@ static void test_spoolman() {
   auto missing = start_ready(f, supported_object());
   missing.callback(off);
   finish_ready(f, supported_object());
-  assert(lv_obj_get_child_cnt(f.pages()) == 4 && f.disabled(1));
+  assert(lv_obj_get_child_cnt(f.pages()) == 5 && f.disabled(1));
   assert(lv_obj_get_parent(browser()) == page);
   assert(!find_label(page, "MMU Standby"));
   disconnect(f);
@@ -266,16 +262,16 @@ static void test_spoolman() {
   restored.callback(on);
   assert(!f.disabled(1) && lv_obj_get_child(f.pages(), 1) == page);
   f.init.websocket_disconnected(f.ws);
-  assert(lv_obj_get_child_cnt(f.pages()) == 4 && f.disabled(1));
-  assert(f.print_disabled());
+  assert(lv_obj_get_child_cnt(f.pages()) == 5 && f.disabled(1));
+  assert(f.disabled(lv_obj_get_index(print_page)));
 
   std::puts("Dynamic Spoolman startup, persistence and stale-reply tests passed");
 }
 
 static void test_mmu() {
   Fixture f;
-  assert(lv_obj_get_child_cnt(f.pages()) == 3);
-  auto *console_page = lv_obj_get_child(f.pages(), 1);
+  assert(lv_obj_get_child_cnt(f.pages()) == 4);
+  auto *console_page = lv_obj_get_child(f.pages(), 2);
   auto on = components(true);
   auto off = components(false);
   std::vector<std::pair<const char *, MmuBackend *>> backends;
@@ -293,7 +289,7 @@ static void test_mmu() {
     select_page(f.tabs(), lv_obj_get_index(console_page));
     auto spoolman = start_ready(f, entry.first);
     // MMU is added before any Spoolman reply, preserving the current page.
-    assert(lv_obj_get_child_cnt(f.pages()) == 4 && !f.disabled(1));
+    assert(lv_obj_get_child_cnt(f.pages()) == 5 && !f.disabled(1));
     assert(lv_tabview_get_tab_act(f.tabs()) == lv_obj_get_index(console_page));
     if (page == nullptr) {
       page = lv_obj_get_child(f.pages(), 1);
@@ -309,7 +305,7 @@ static void test_mmu() {
     assert(lv_obj_has_state(shortcut, LV_STATE_DISABLED));
     spoolman.callback(on);
     assert(!lv_obj_has_state(shortcut, LV_STATE_DISABLED));
-    assert(lv_obj_get_child_cnt(f.pages()) == 4 && !f.disabled(1));
+    assert(lv_obj_get_child_cnt(f.pages()) == 5 && !f.disabled(1));
     lv_event_send(shortcut, LV_EVENT_CLICKED, nullptr);
     assert(lv_obj_is_visible(browser()));
     auto *back = lv_obj_get_parent(find_label(browser(), "Back"));
@@ -352,7 +348,7 @@ static void test_mmu() {
     disappeared.callback(on);
     finish_ready(f, nullptr);
     assert(lv_obj_get_child(f.pages(), 1) == page && f.disabled(1));
-    assert(lv_obj_get_child_cnt(f.pages()) == 4);
+    assert(lv_obj_get_child_cnt(f.pages()) == 5);
     assert(lv_obj_get_parent(browser()) == lv_scr_act());
     disconnect(f);
 
@@ -388,9 +384,8 @@ int main(int argc, char **argv) {
     new GuppyScreen();
     auto *tabs = main_tabview();
     assert(tabs);
-    assert(lv_obj_get_child_cnt(lv_tabview_get_content(tabs)) == 3);
-    auto *print = find_label(lv_obj_get_child(lv_tabview_get_content(tabs), 0), "Print");
-    assert(print && lv_obj_has_state(lv_obj_get_parent(print), LV_STATE_DISABLED));
+    assert(lv_obj_get_child_cnt(lv_tabview_get_content(tabs)) == 4);
+    assert(lv_btnmatrix_has_btn_ctrl(lv_tabview_get_tab_btns(tabs), 1, LV_BTNMATRIX_CTRL_DISABLED));
     assert(lv_obj_has_flag(browser(), LV_OBJ_FLAG_HIDDEN));
     std::puts("Startup has neither MMU nor Spoolman navigation placeholder");
   } else if (mode == "--spoolman" || mode == "--spoolman-small") {

@@ -24,6 +24,8 @@ class SensorContainer {
   ~SensorContainer();
 
   lv_obj_t *get_sensor();
+  // half-width card: the name on its own line, the temperatures beneath it
+  void compact();
   void set_enabled(bool enabled);
   void update_target(int new_target);
   void update_value(int new_value);

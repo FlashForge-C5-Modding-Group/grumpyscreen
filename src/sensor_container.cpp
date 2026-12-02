@@ -119,6 +119,40 @@ lv_obj_t *SensorContainer::get_sensor() {
   return sensor_cont;
 }
 
+void SensorContainer::compact() {
+  // A half-width card is too narrow for the name beside the temperatures, so
+  // the name takes its own line beside the icon with the temperatures beneath.
+  auto *text = lv_obj_create(sensor_cont);
+  lv_obj_add_style(text, &styles().row, 0);
+  lv_obj_clear_flag(text, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);  // taps reach the card
+  lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(text, 0, 0);
+  lv_obj_set_size(text, 0, LV_SIZE_CONTENT);
+  lv_obj_set_flex_grow(text, 1);
+
+  auto *temps = lv_obj_create(text);
+  lv_obj_add_style(temps, &styles().row, 0);
+  lv_obj_clear_flag(temps, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(temps, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_flex_flow(temps, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(temps, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_size(temps, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+
+  lv_obj_set_parent(sensor_label, text);
+  lv_obj_move_to_index(sensor_label, 0);
+  lv_obj_set_flex_grow(sensor_label, 0);
+  lv_obj_set_width(sensor_label, LV_PCT(100));
+  // LONG_DOT only shortens text that runs past the label's height
+  lv_obj_set_height(sensor_label, lv_font_get_line_height(lv_obj_get_style_text_font(sensor_label, 0)));
+  for (auto *label : {value_label, divider_label, target_label}) {
+    lv_obj_set_parent(label, temps);
+  }
+  // the two lines share the card's height: only the vertical padding gives way
+  lv_obj_set_style_pad_ver(target_label, 0, 0);
+  lv_obj_set_style_pad_ver(sensor_cont, scale_r(2), 0);
+}
+
 void SensorContainer::set_enabled(bool enabled) {
   if (enabled) {
     lv_obj_clear_state(sensor_cont, LV_STATE_DISABLED);
