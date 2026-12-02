@@ -16,6 +16,27 @@ Grumpyscreen is a fork of GuppyScreen specifically for Simple AF, OpenCentauri C
 :white_check_mark: Spoolman Integration  
 :white_check_mark: MMU support (AFC, Happy Hare)
 
+## Print tiles
+
+Hold a file tile for about 0.4 seconds to open its Print/Delete dialog. This
+applies to both Printer and USB files; scrolling does not open the dialog.
+Large libraries create only a few rows of tiles initially, reusing them as you
+scroll. Previews load for visible files and stay cached while the panel is open.
+
+## Wi-Fi networks
+
+Tap a saved network to connect, or hold it for about 0.4 seconds to open the
+Forget confirmation. For a new network, hold its row to open the password
+dialog; a short tap does nothing. Scrolling does not activate either action.
+Opening Network or refreshing clears the previous Wi-Fi results while a new
+scan runs.
+
+Wi-Fi scans time out after 15 seconds and show an error with a Retry button.
+Set `wifi_scan_timeout_sec` under `[ui]` in `grumpyscreen.cfg` (or your override
+file) to change the wait in whole seconds. Missing, non-positive or invalid
+values use the 15-second default.
+Ethernet status updates independently and remains visible when Wi-Fi scans fail.
+
 ## Credits
 
 - [Guppyscreen](https://github.com/ballaswag/guppyscreen)

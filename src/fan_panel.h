@@ -18,9 +18,7 @@ class FanPanel : public NotifyConsumer {
 
   void consume(json &j);
   
-#ifdef OS_ANDROID
   lv_obj_t *get_container() { return fanpanel_cont; }
-#endif
   void create_fans(json &f);
   void foreground();
   void background();
@@ -59,11 +57,11 @@ class FanPanel : public NotifyConsumer {
   lv_obj_t *side_cont;
   ButtonContainer all_on_btn;
   ButtonContainer all_off_btn;
+  ButtonContainer back_btn;
   std::map<std::string, std::shared_ptr<SliderContainer>> fans;
   /* SliderContainer fan0; */
   /* SliderContainer fan1; */
   /* SliderContainer fan2; */
-  ButtonContainer back_btn;
 };
 
 #endif // __FAN_PANEL_H__

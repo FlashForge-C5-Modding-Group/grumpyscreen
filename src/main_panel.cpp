@@ -11,26 +11,24 @@ using namespace Theme;
 #include <algorithm>
 #include <string>
 
-static constexpr int FULL_TAB_BAR_W = 60;
-static constexpr int COMPACT_TAB_BAR_W = 45;
+static constexpr int FULL_TAB_BAR_W = 80;
+static constexpr int COMPACT_TAB_BAR_W = 50;
 
-// Keep the compact screen's nav strip narrow enough to leave more room for the
-// page. On larger displays it grows only as far as the established 60px width.
+// Square buttons on the normal screen; the compact strip is a little wider
+// than its rows so six touch targets still fit in 272px of height.
 static int tab_bar_w() {
 #ifdef OS_ANDROID
-  // phones and tablets are far denser than 800x480: past it the strip keeps
-  // growing as the rest of the UI does (60px at 800x480), or its icons end up
-  // tiny. Their icons follow the strip, see nav_icon_px.
-  return std::clamp(scale_w(45), COMPACT_TAB_BAR_W, std::max(FULL_TAB_BAR_W, scale_r(36)));
+  // Keep scaling past 800x480 on dense phone and tablet displays.
+  return std::clamp(scale_w(50), COMPACT_TAB_BAR_W, std::max(FULL_TAB_BAR_W, scale_r(48)));
 #else
-  return std::clamp(scale_w(45), COMPACT_TAB_BAR_W, FULL_TAB_BAR_W);
+  return std::clamp(scale_w(50), COMPACT_TAB_BAR_W, FULL_TAB_BAR_W);
 #endif
 }
 
 static int reclaimed_tab_bar_w() { return std::max(0, FULL_TAB_BAR_W - tab_bar_w()); }
 
-// The nav icons are 40px, or two thirds of a strip that has grown past 60px.
-static int nav_icon_px() { return std::max(40, tab_bar_w() * 2 / 3); }
+// Stop uses the shared action icon sizing, so the drawn tab icons share its cap.
+static int nav_icon_px() { return std::min(action_icon_size(), std::max(40, tab_bar_w() * 2 / 3)); }
 
 MainPanel::MainPanel(KWebSocketClient &websocket,
 		     std::mutex &lock,
@@ -43,14 +41,14 @@ MainPanel::MainPanel(KWebSocketClient &websocket,
   , led_panel(ws, lock)    
   , tabview(lv_tabview_create(lv_scr_act(), LV_DIR_LEFT, tab_bar_w()))
   , main_tab(lv_tabview_add_tab(tabview, " "))
-  , mmu_tab(mmu != NULL ? lv_tabview_add_tab(tabview, " ") : NULL)
-  , spoolman_tab(NULL)
+  , filament_tab(NULL)
   , console_tab(lv_tabview_add_tab(tabview, " "))
   , console_panel(ws, lock, console_tab)
   , setting_tab(lv_tabview_add_tab(tabview, " "))
   , setting_panel(websocket, lock, setting_tab)
   , main_cont(create_screen(main_tab))  // fills the tab: it is the page
   , print_status_panel(websocket, lock, main_cont)
+  // Its own overlay, opened by the Print button, not a navigation tab
   , print_panel(ws, lock, print_status_panel, mmu)
   , numpad(Numpad(main_cont))
   , extruder_panel(ws, lock, numpad)
@@ -58,22 +56,25 @@ MainPanel::MainPanel(KWebSocketClient &websocket,
   , spoolman_panel(sm)
   , mmu_panel(mmu)
   , temp_cont(lv_obj_create(main_cont))
+  , actions_cont(create_row(main_cont))
   , temp_chart_box(lv_obj_create(main_cont))
   , temp_chart(lv_chart_create(temp_chart_box))
-  , homing_btn(main_cont, Icons::MOVE, "Homing", &MainPanel::_handle_homing_cb, this)
-  , extrude_btn(main_cont, Icons::EXTRUDE_IMG, "Extruder", &MainPanel::_handle_extrude_cb, this)
-  , action_btn(main_cont, Icons::FAN, "Fans", &MainPanel::_handle_fanpanel_cb, this)
-  , led_btn(main_cont, Icons::LIGHT_IMG, "LED", &MainPanel::_handle_ledpanel_cb, this)
-  , print_btn(main_cont, Icons::PRINT, "Print", &MainPanel::_handle_print_cb, this)
-  , emergency_btn(main_cont, Icons::EMERGENCY, "Stop", &MainPanel::_handle_emergency_cb, this,
+  , homing_btn(actions_cont, Icons::MOVE, "Homing", &MainPanel::_handle_homing_cb, this)
+  , extrude_btn(actions_cont, Icons::EXTRUDE_IMG, "Extruder", &MainPanel::_handle_extrude_cb, this)
+  , action_btn(actions_cont, Icons::FAN, "Fans", &MainPanel::_handle_fanpanel_cb, this)
+  , led_btn(actions_cont, Icons::LIGHT_IMG, "LED", &MainPanel::_handle_ledpanel_cb, this)
+  , print_btn(actions_cont, Icons::PRINT, "Print", &MainPanel::_handle_print_cb, this)
+  , emergency_btn(tabview, Icons::EMERGENCY, "Stop", &MainPanel::_handle_emergency_cb, this,
                   "Emergency Stop", "Do you want to emergency stop?",
                   {"Back", "Emergency Stop"})
 {
+  print_panel.print_started = [this] { show_home(); };
   emergency_btn.set_prompt_condition([] {
     return Config::get_instance()->get<bool>("/ui/prompt_emergency_stop");
   });
     ws.register_notify_update(this);
-    if (mmu_panel != NULL) {
+    if (mmu_panel != NULL && spoolman_panel != NULL) {
+      mmu_panel->open_spoolman = [this]() { spoolman_panel->foreground(); };
       mmu_panel->pick_spool = [this](const std::string &lane, int current, std::function<void(int)> done) {
         spoolman_panel->pick(lane, current, std::move(done));
       };
@@ -86,6 +87,7 @@ MainPanel::MainPanel(KWebSocketClient &websocket,
 }
 
 MainPanel::~MainPanel() {
+  print_panel.background();
   if (tabview != NULL) {
     if (spoolman_panel != NULL) {
       spoolman_panel->detach();
@@ -110,6 +112,7 @@ void MainPanel::set_firmware_restart_available(bool available) {
 void MainPanel::set_klipper_ready(bool ready) {
   if (!ready) {
     disable_mmu();
+    set_spoolman_available(false);
   }
   std::lock_guard<std::mutex> lock(lv_lock);
   klipper_ready = ready;
@@ -148,7 +151,15 @@ void MainPanel::update_print_button() {
     print_btn.enable();
   } else {
     print_btn.disable();
+    if (!lv_obj_has_flag(print_panel.get_container(), LV_OBJ_FLAG_HIDDEN)) {
+      print_panel.background();
+    }
   }
+}
+
+void MainPanel::show_home() {
+  lv_tabview_set_act(tabview, lv_obj_get_index(main_tab), LV_ANIM_OFF);
+  lv_event_send(tabview, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 void MainPanel::append_console_output(const std::string &text) {
@@ -163,11 +174,16 @@ bool MainPanel::home_active() const {
 #ifdef OS_ANDROID
 bool MainPanel::printer_menu_visible() {
   const int main_index = lv_obj_get_index(tabview);
-  for (auto *panel : {homing_panel.get_container(), extruder_panel.get_container(),
-                      fan_panel.get_container(), led_panel.get_container(),
-                      print_panel.get_container(), print_status_panel.get_container(),
-                      prompt_panel.get_container()}) {
-    if (lv_obj_get_index(panel) > main_index) {
+  // Page panels leave the strip exposed. Only a full-screen panel above the
+  // tabview (including print tuning and macro prompts) covers the menu.
+  for (uint32_t i = main_index + 1; i < lv_obj_get_child_cnt(lv_scr_act()); i++) {
+    auto *panel = lv_obj_get_child(lv_scr_act(), i);
+    if (panel != prompt_panel.get_container() && lv_obj_get_style_bg_opa(panel, 0) != LV_OPA_COVER) {
+      continue;
+    }
+    if (lv_obj_is_visible(panel) && lv_obj_get_x(panel) <= 0 && lv_obj_get_y(panel) <= 0 &&
+        lv_obj_get_width(panel) >= lv_obj_get_width(tabview) &&
+        lv_obj_get_height(panel) >= lv_obj_get_height(tabview)) {
       return false;
     }
   }
@@ -284,11 +300,8 @@ const lv_img_dsc_t *MainPanel::tab_icon(uint16_t id) const {
   if (is(main_tab)) {
     return Icons::NAV_HOME;
   }
-  if (is(mmu_tab)) {
-    return Icons::NAV_SPOOL;
-  }
-  if (is(spoolman_tab)) {
-    return Icons::NAV_SPOOLMAN;
+  if (is(filament_tab)) {
+    return filament_is_mmu ? Icons::NAV_SPOOL : Icons::NAV_SPOOLMAN;
   }
   if (is(console_tab)) {
     return Icons::NAV_CONSOLE;
@@ -324,8 +337,9 @@ void MainPanel::_draw_tab_icon(lv_event_t *e) {
   if (lv_img_decoder_get_info(icon, &header) != LV_RES_OK || header.w == 0 || header.h == 0) {
     return;
   }
-  const int size = std::max(1, std::min({nav_icon_px(), lv_area_get_width(&slot) - 2 * gap(),
-                                      lv_area_get_height(&slot) - 2 * gap()}));
+  const int icon_px = lv_obj_get_content_width(self->emergency_btn.get_container());
+  const int size = std::max(1, std::min({icon_px, lv_area_get_width(&slot) - 2 * gap(),
+                                      lv_area_get_height(&slot)}));
   const int zoom = size * LV_IMG_ZOOM_NONE / std::max(header.w, header.h);
   const int width = header.w * zoom / LV_IMG_ZOOM_NONE;
   const int height = header.h * zoom / LV_IMG_ZOOM_NONE;
@@ -353,11 +367,28 @@ void MainPanel::_tabview_event_cb(lv_event_t *e) {
     }
 
     auto *self = static_cast<MainPanel*>(lv_event_get_user_data(e));
-    lv_obj_t *tv = lv_event_get_target(e);
+    // Navigation button events bubble up with the button matrix as their
+    // target. Read the tabview receiving the event, and ignore page controls.
+    lv_obj_t *tv = lv_event_get_current_target(e);
+    auto *target = lv_event_get_target(e);
+    if (target != tv && target != lv_tabview_get_tab_btns(tv)) {
+      return;
+    }
 
     const uint16_t idx = lv_tabview_get_tab_act(tv);
 
-    if (self->spoolman_tab != NULL && idx == lv_obj_get_index(self->spoolman_tab)) {
+    // Button-matrix events also arrive when Home is already selected, so it
+    // returns from a home action panel as well as switching from another tab.
+    self->homing_panel.background();
+    self->extruder_panel.background();
+    self->fan_panel.background();
+    self->led_panel.background();
+    self->print_status_panel.background();
+    self->numpad.background();
+
+    self->print_panel.background();
+    if (self->filament_tab != NULL && idx == lv_obj_get_index(self->filament_tab) &&
+        !self->filament_is_mmu && self->spoolman_available) {
         self->spoolman_panel->foreground();
     } else if (idx == lv_obj_get_index(self->console_tab)) {
         self->console_panel.select_first_tab();
@@ -377,6 +408,10 @@ void MainPanel::create_panel() {
   lv_obj_set_style_bg_opa(tab_btns, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(tab_btns, 0, 0);
   lv_obj_set_style_pad_all(tab_btns, 0, 0);
+  emergency_btn.use_plain();
+  emergency_btn.hide_label();
+  auto *stop = emergency_btn.get_container();
+  lv_obj_add_flag(stop, LV_OBJ_FLAG_FLOATING);
   // the selection fills its whole slot; a padded, rounded pill read as a
   // floating bubble rather than part of the bar
   lv_obj_set_style_radius(tab_btns, 0, LV_PART_ITEMS);
@@ -392,9 +427,10 @@ void MainPanel::create_panel() {
   // the app draws the icons from their SVGs, at exactly the size shown
   android_set_nav_icon_px(nav_icon_px());
   // the top of the strip is the app's printer menu, which it draws itself
-  lv_obj_set_style_pad_top(tab_btns, android_menu_height(), 0);
   android_place_menu(tab_bar_w(), android_menu_height());
 #endif
+
+  layout_navigation();
 
   // The page is the theme's background everywhere: the screen, the tabview and
   // each tab. Left alone they paint LVGL's own dark card grey, which only
@@ -402,7 +438,7 @@ void MainPanel::create_panel() {
   lv_obj_set_style_bg_color(lv_scr_act(), col(BG), 0);
   lv_obj_set_style_bg_color(tabview, col(BG), 0);
   lv_obj_set_style_bg_opa(tabview, LV_OPA_COVER, 0);
-  for (lv_obj_t *tab : {main_tab, console_tab, setting_tab, mmu_tab, spoolman_tab}) {
+  for (lv_obj_t *tab : {main_tab, console_tab, setting_tab, filament_tab}) {
     if (tab == NULL) {
       continue;
     }
@@ -412,16 +448,47 @@ void MainPanel::create_panel() {
     lv_obj_set_style_pad_all(tab, 0, 0);
   }
 
-  if (spoolman_tab != NULL) {
-    lv_btnmatrix_set_btn_ctrl(tab_btns, lv_obj_get_index(spoolman_tab), LV_BTNMATRIX_CTRL_DISABLED);
-  }
+  update_filament_tab();
 
-  if (mmu_tab != NULL) {
-    // Greyed out until Klipper reports a supported backend.
-    lv_btnmatrix_set_btn_ctrl(tab_btns, lv_obj_get_index(mmu_tab), LV_BTNMATRIX_CTRL_DISABLED);
+  // These panels keep their existing foreground/background lifecycle, but
+  // occupy only the page to the right of the shared navigation strip.
+  for (auto *panel : {homing_panel.get_container(), extruder_panel.get_container(),
+                      fan_panel.get_container(), led_panel.get_container(),
+                      print_status_panel.get_container(), print_panel.get_container()}) {
+    lv_obj_set_width(panel, lv_disp_get_hor_res(NULL) - tab_bar_w());
+    lv_obj_align(panel, LV_ALIGN_TOP_RIGHT, 0, 0);
   }
 
   create_main(main_tab);
+}
+
+void MainPanel::layout_navigation() {
+  auto *tab_btns = lv_tabview_get_tab_btns(tabview);
+  auto *stop = emergency_btn.get_container();
+  // Give tabs and Stop the same square target, limited by the height available
+  // on compact screens. Distribute any spare height between and around them.
+#ifdef OS_ANDROID
+  const int menu_h = android_menu_height();
+#else
+  const int menu_h = 0;
+#endif
+  const int rows = lv_obj_get_child_cnt(lv_tabview_get_content(tabview)) + 1;
+  const int available_h = lv_disp_get_ver_res(NULL) - menu_h;
+  const int row_h = std::max(1, std::min(tab_bar_w(), available_h / rows));
+  const int icon_px = std::max(1, std::min({nav_icon_px(), tab_bar_w() - 2 * gap(),
+                                         row_h - 2 * gap()}));
+  const int spare_h = std::max(0, available_h - rows * row_h);
+  const int row_gap = spare_h / (rows + 1);
+  const int remainder = spare_h - row_gap * (rows + 1);
+  const int top = row_gap + remainder / 2;
+  const int bottom = row_gap + remainder - remainder / 2;
+  lv_obj_set_style_pad_row(tab_btns, row_gap, 0);
+  lv_obj_set_style_pad_top(tab_btns, menu_h + top, 0);
+  lv_obj_set_style_pad_bottom(tab_btns, row_h + row_gap + bottom, 0);
+  lv_obj_set_style_pad_left(stop, (tab_bar_w() - icon_px) / 2, 0);
+  lv_obj_set_style_pad_right(stop, tab_bar_w() - icon_px - (tab_bar_w() - icon_px) / 2, 0);
+  lv_obj_set_size(stop, tab_bar_w(), row_h);
+  lv_obj_align(stop, LV_ALIGN_BOTTOM_LEFT, 0, -bottom);
 }
 
 void MainPanel::handle_homing_cb(lv_event_t *event) {
@@ -453,13 +520,6 @@ void MainPanel::handle_ledpanel_cb(lv_event_t *event) {
   }
 }
 
-void MainPanel::handle_print_cb(lv_event_t *event) {
-  if (lv_event_get_code(event) == LV_EVENT_CLICKED && klipper_ready && !PrintPanel::printer_busy()) {
-    LOG_TRACE("clicked print");
-    print_panel.foreground();
-  }
-}
-
 void MainPanel::handle_emergency_cb(lv_event_t *event) {
   if (lv_event_get_code(event) == LV_EVENT_CLICKED) {
     LOG_TRACE("clicked emergency");
@@ -467,36 +527,33 @@ void MainPanel::handle_emergency_cb(lv_event_t *event) {
   }
 }
 
+void MainPanel::handle_print_cb(lv_event_t *event) {
+  if (lv_event_get_code(event) == LV_EVENT_CLICKED && klipper_ready && !PrintPanel::printer_busy()) {
+    LOG_TRACE("clicked print");
+    print_panel.foreground();
+    lv_obj_move_foreground(print_panel.get_container());
+  }
+}
+
 void MainPanel::create_main(lv_obj_t * parent) {
   lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_ROW_WRAP);
 
-  static lv_coord_t grid_main_row_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
-  static lv_coord_t grid_main_col_dsc[] = {0, 0, 0, 0, LV_GRID_TEMPLATE_LAST};
-
-  // Give the temperature side all of the width recovered from the compact
-  // nav strip, plus a little more room from the action side. At 480px this is
-  // 16:16:13:13 (about 55:45); at 800px it returns to four equal columns.
-  const int compact_range = FULL_TAB_BAR_W - COMPACT_TAB_BAR_W;
-  const int temp_col_weight = 13 + 3 * reclaimed_tab_bar_w() / compact_range;
-  grid_main_col_dsc[0] = LV_GRID_FR(temp_col_weight);
-  grid_main_col_dsc[1] = LV_GRID_FR(temp_col_weight);
-  grid_main_col_dsc[2] = LV_GRID_FR(13);
-  grid_main_col_dsc[3] = LV_GRID_FR(13);
+  // Temperature readings and graph line up on the left; the action column
+  // matches the right-hand button columns on the fan and LED panels.
+  static lv_coord_t grid_main_row_dsc[] = {LV_GRID_FR(42), LV_GRID_FR(58), LV_GRID_TEMPLATE_LAST};
+  static lv_coord_t grid_main_col_dsc[] = {LV_GRID_FR(1), (lv_coord_t)scale_w(84), LV_GRID_TEMPLATE_LAST};
 
   lv_obj_set_grid_dsc_array(main_cont, grid_main_col_dsc, grid_main_row_dsc);
 
-  // the six actions are tappable tiles, the same look as an MMU slot card
+  lv_obj_set_grid_cell(actions_cont, LV_GRID_ALIGN_STRETCH, 1, 1, LV_GRID_ALIGN_STRETCH, 0, 2);
+  lv_obj_set_flex_flow(actions_cont, LV_FLEX_FLOW_COLUMN);
   for (ButtonContainer *b : {&homing_btn, &extrude_btn, &action_btn,
-                             &led_btn, &print_btn, &emergency_btn}) {
+                             &led_btn, &print_btn}) {
     b->use_plain();
+    lv_obj_set_width(b->get_container(), LV_PCT(100));
+    lv_obj_set_height(b->get_container(), 0);
+    lv_obj_set_flex_grow(b->get_container(), 1);
   }
-
-  lv_obj_set_grid_cell(homing_btn.get_container(), LV_GRID_ALIGN_STRETCH, 2, 1, LV_GRID_ALIGN_STRETCH, 0, 1);
-  lv_obj_set_grid_cell(extrude_btn.get_container(), LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 0, 1);
-  lv_obj_set_grid_cell(action_btn.get_container(), LV_GRID_ALIGN_STRETCH, 2, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
-  lv_obj_set_grid_cell(led_btn.get_container(), LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
-  lv_obj_set_grid_cell(print_btn.get_container(), LV_GRID_ALIGN_STRETCH, 2, 1, LV_GRID_ALIGN_STRETCH, 2, 1);
-  lv_obj_set_grid_cell(emergency_btn.get_container(), LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 2, 1);
 
   lv_obj_clear_flag(temp_cont, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_style(temp_cont, &styles().row, 0);
@@ -504,18 +561,15 @@ void MainPanel::create_main(lv_obj_t * parent) {
   lv_obj_set_flex_flow(temp_cont, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(temp_cont, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                         LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_grid_cell(temp_cont, LV_GRID_ALIGN_STRETCH, 0, 2, LV_GRID_ALIGN_STRETCH, 0, 3);
-  // The chart is the last child of the readout column, half its height; the
-  // rows above share the other half, for any number of sensors.
-  lv_obj_set_parent(temp_chart_box, temp_cont);
+  lv_obj_set_grid_cell(temp_cont, LV_GRID_ALIGN_STRETCH, 0, 1, LV_GRID_ALIGN_STRETCH, 0, 1);
   // while printing, the status chip is the first row of the column (it is
   // hidden otherwise, and flex skips hidden children)
   lv_obj_set_parent(print_status_panel.get_mini_status(), temp_cont);
   lv_obj_move_to_index(print_status_panel.get_mini_status(), 0);
 
-  // the temperature popout covers the tile column, from the column gap out
+  // Keep the keypad wide enough for its three columns of keys.
   lv_obj_update_layout(main_cont);
-  numpad.cover_from(lv_obj_get_x(homing_btn.get_container()) - gap());
+  numpad.cover_from(lv_obj_get_content_width(main_cont) / 2);
 
   // lv_chart places primary-Y tick labels at obj->coords.x1 minus the label
   // width -- outside the widget, not inside its padding (lv_chart.c:1414). So
@@ -529,13 +583,8 @@ void MainPanel::create_main(lv_obj_t * parent) {
   lv_obj_set_style_border_width(temp_chart_box, border_w(), 0);
   lv_obj_set_style_border_color(temp_chart_box, col(BORDER), 0);
   lv_obj_clear_flag(temp_chart_box, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_width(temp_chart_box, LV_PCT(100));
-  // the chart and the readout rows share the column by flex weight: the chart
-  // weighs as much as all the rows together (set in create_sensors), so it is
-  // half the column when idle and everything shrinks together when the print
-  // status chip joins the column
-  lv_obj_set_height(temp_chart_box, 0);
-  lv_obj_set_flex_grow(temp_chart_box, 1);
+  lv_obj_set_grid_cell(temp_chart_box, LV_GRID_ALIGN_STRETCH, 0, 1,
+                       LV_GRID_ALIGN_STRETCH, 1, 1);
   // room for the tick labels, which lv_chart draws to the left of the plot
   const lv_coord_t tick_gutter = scale_w(30);
   lv_obj_set_style_pad_left(temp_chart_box, tick_gutter, 0);
@@ -577,9 +626,8 @@ void MainPanel::create_sensors(json &temp_sensors) {
   sensors.clear();
   const int compact_range = FULL_TAB_BAR_W - COMPACT_TAB_BAR_W;
   const int compact_amount = reclaimed_tab_bar_w();
-  // Preserve the original balanced chart layout for a short list. Once it
-  // grows, fixed-height rows and vertical scrolling keep every tool visible.
-  const bool many_sensors = temp_sensors.size() > 4;
+  // Three readings fit the top row; additional sensors remain reachable by scrolling.
+  const bool many_sensors = temp_sensors.size() > 3;
   if (many_sensors) {
     lv_obj_add_flag(temp_cont, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(temp_cont, LV_DIR_VER);
@@ -632,17 +680,8 @@ void MainPanel::create_sensors(json &temp_sensors) {
     sensors.insert({key, sc});
   }
 
-  // the readouts were appended after the chart, so put the chart back at the
-  // bottom of the column where it belongs
-  const uint32_t last = lv_obj_get_child_cnt(temp_cont);
-  if (last > 0) {
-    lv_obj_move_to_index(temp_chart_box, last - 1);
-  }
-  lv_obj_set_height(temp_chart_box, many_sensors ? scale_r(110) : 0);
-  const int sensor_weight = std::max<int>(1, sensors.size());
-  const int compact_chart_weight = compact_amount / compact_range;
-  lv_obj_set_flex_grow(temp_chart_box,
-                       many_sensors ? 0 : sensor_weight + compact_chart_weight);
+  lv_obj_scroll_to_y(temp_cont, 0, LV_ANIM_OFF);
+  lv_obj_update_layout(temp_cont);
 }
 
 void MainPanel::create_fans(json &fans) {
@@ -652,8 +691,7 @@ void MainPanel::create_fans(json &fans) {
 void MainPanel::create_leds(json &leds) {
   std::lock_guard<std::mutex> lock(lv_lock);
   // runs again on every klipper reconnect, so a hidden button has to come back.
-  // Leave the LED cell empty when absent: Fans stays on the left, with
-  // Print and Stop together on the bottom row.
+  // Leave the LED cell empty when absent, below Fans on the right.
   const bool has_leds = leds.is_array() && !leds.empty();
   if (has_leds) {
     led_btn.show();
@@ -664,70 +702,103 @@ void MainPanel::create_leds(json &leds) {
   led_btn.set_image(led_panel.get_main_button_image());
 }
 
-void MainPanel::enable_spoolman() {
-  if (spoolman_panel == NULL || SpoolmanPanel::hidden()) {
+void MainPanel::set_spoolman_available(bool available) {
+  if (spoolman_panel == NULL) {
     return;
   }
-  spoolman_panel->init();
-  std::lock_guard<std::mutex> lock(lv_lock);
-  if (spoolman_tab != NULL) {
+  {
+    std::lock_guard<std::mutex> lock(lv_lock);
+    spoolman_available = available;
+    if (mmu_panel != NULL) {
+      mmu_panel->set_spoolman_available(available);
+    }
+    if (available && !mmu_available && (filament_tab == NULL || !filament_is_mmu)) {
+      ensure_filament_tab();
+      spoolman_panel->attach(filament_tab);
+    }
+    if (!available) {
+      spoolman_panel->background();
+      if (!filament_is_mmu && filament_tab != NULL &&
+          lv_tabview_get_tab_act(tabview) == lv_obj_get_index(filament_tab)) {
+        show_home();
+      }
+    }
+    update_filament_tab();
+  }
+  if (available) {
+    spoolman_panel->init();
+  }
+}
+
+void MainPanel::ensure_filament_tab() {
+  if (filament_tab != NULL) {
     return;
   }
+  // Preserve the selected page while inserting the detected panel after Home.
+  // All labels are placeholders; navigation icons follow the page indices.
+  auto *pages = lv_tabview_get_content(tabview);
+  auto *active = lv_obj_get_child(pages, lv_tabview_get_tab_act(tabview));
+  filament_tab = lv_tabview_add_tab(tabview, " ");
+  lv_obj_move_to_index(filament_tab, 1);
+  lv_obj_add_style(filament_tab, &styles().screen, 0);
+  lv_obj_set_style_pad_all(filament_tab, 0, 0);
+  layout_navigation();
+  lv_tabview_set_act(tabview, lv_obj_get_index(active), LV_ANIM_OFF);
+  update_print_button();
+}
 
-  // The tab only exists with Spoolman. LVGL appends tabs, so move it up to sit
-  // before the console, page and button both.
-  lv_obj_t *btns = lv_tabview_get_tab_btns(tabview);
-  const uint32_t pos = lv_obj_get_index(console_tab);
-  const uint16_t act = lv_tabview_get_tab_act(tabview);
-  const bool mmu_disabled = mmu_tab != NULL &&
-    lv_btnmatrix_has_btn_ctrl(btns, lv_obj_get_index(mmu_tab), LV_BTNMATRIX_CTRL_DISABLED);
-
-  spoolman_tab = lv_tabview_add_tab(tabview, " ");
-  lv_obj_move_to_index(spoolman_tab, pos);
-  auto *tv = reinterpret_cast<lv_tabview_t *>(tabview);
-  const char **map = reinterpret_cast<const char **>(tv->map);
-  const char *name = map[(tv->tab_cnt - 1) * 2];
-  for (uint32_t i = tv->tab_cnt - 1; i > pos; i--) {
-    map[i * 2] = map[(i - 1) * 2];
+void MainPanel::update_filament_tab() {
+  if (filament_tab == NULL) {
+    return;
   }
-  map[pos * 2] = name;
-  lv_btnmatrix_set_map(btns, map);
-
-  // a new button count clears every button's flags
-  if (mmu_disabled) {
-    lv_btnmatrix_set_btn_ctrl(btns, lv_obj_get_index(mmu_tab), LV_BTNMATRIX_CTRL_DISABLED);
+  auto *buttons = lv_tabview_get_tab_btns(tabview);
+  const auto index = lv_obj_get_index(filament_tab);
+  if (filament_is_mmu ? mmu_available : spoolman_available) {
+    lv_btnmatrix_clear_btn_ctrl(buttons, index, LV_BTNMATRIX_CTRL_DISABLED);
+  } else {
+    lv_btnmatrix_set_btn_ctrl(buttons, index, LV_BTNMATRIX_CTRL_DISABLED);
   }
-  lv_obj_add_style(spoolman_tab, &styles().screen, 0);
-  lv_obj_set_style_pad_all(spoolman_tab, 0, 0);
-  spoolman_panel->attach(spoolman_tab);
-  lv_tabview_set_act(tabview, act >= pos ? act + 1 : act, LV_ANIM_OFF);
+  lv_obj_invalidate(buttons);
 }
 
 void MainPanel::enable_mmu() {
-  if (mmu_tab == NULL || mmu_panel == NULL) {
+  if (mmu_panel == NULL) {
     return;
   }
 
   LOG_DEBUG("enabling mmu panel");
   std::lock_guard<std::mutex> lock(lv_lock);
-  mmu_panel->create(mmu_tab);
-  lv_btnmatrix_clear_btn_ctrl(lv_tabview_get_tab_btns(tabview),
-                              lv_obj_get_index(mmu_tab), LV_BTNMATRIX_CTRL_DISABLED);
+  // The first detected service owns this nav slot until the app restarts.
+  if (filament_tab != NULL && !filament_is_mmu) {
+    return;
+  }
+  ensure_filament_tab();
+  filament_is_mmu = true;
+  if (spoolman_panel != NULL) {
+    spoolman_panel->detach();
+  }
+  mmu_panel->create(filament_tab);
+  mmu_available = true;
+  update_filament_tab();
 }
 
 // Klipper is offline or has no supported backend. Clear the previous session
-// and leave the MMU tab before disabling its navigation button.
+// and disable its navigation slot without removing it.
 void MainPanel::disable_mmu() {
-  if (mmu_tab == NULL || mmu_panel == NULL) {
+  if (filament_tab == NULL || mmu_panel == NULL) {
     return;
   }
 
   LOG_DEBUG("disabling mmu panel");
   std::lock_guard<std::mutex> lock(lv_lock);
+  const bool was_available = mmu_available;
   mmu_panel->clear();
-  const uint16_t idx = lv_obj_get_index(mmu_tab);
-  if (lv_tabview_get_tab_act(tabview) == idx) {
-    lv_tabview_set_act(tabview, lv_obj_get_index(main_tab), LV_ANIM_OFF);
+  mmu_available = false;
+  if (spoolman_panel != NULL) {
+    spoolman_panel->background();
   }
-  lv_btnmatrix_set_btn_ctrl(lv_tabview_get_tab_btns(tabview), idx, LV_BTNMATRIX_CTRL_DISABLED);
+  if (was_available && lv_tabview_get_tab_act(tabview) == lv_obj_get_index(filament_tab)) {
+    show_home();
+  }
+  update_filament_tab();
 }

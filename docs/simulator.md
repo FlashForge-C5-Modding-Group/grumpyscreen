@@ -16,6 +16,12 @@ Two fakes stand in for the printer, so the screen can be developed and checked w
 
 `sim.sh` starts both fakes and the first of `build/sdl-small`, `build/sdl`, `build` that exists, and stops them when the screen exits.
 
+Screen stdout, stderr and the exit status are saved in a timestamped
+`screen-*.log` in the session directory, with the path printed at startup.
+Logs from previous runs are kept. A failed screen process also makes `sim.sh`
+return its failure status. `SIM_DEBUG=1 ./sim.sh` runs the screen under GDB and
+adds thread backtraces to that log when it stops on a crash; GDB must be installed.
+
 Each run gets a fresh session in `/tmp/grumpy-sim-<port>`: a copy of the test prints, the UI config written for the session, saved UI settings, and the logs (`moonraker.log`, `wpa.log`). Deleting files, factory reset, shutdown, updates and wifi changes only ever touch that folder. The `[commands]` in the session config run `tools/sim_hook.py` instead of the printer's scripts.
 
 ## On their own
@@ -38,6 +44,7 @@ Point the screen's `[moonraker]` `host` and `port` at it, and set `thumbnail_pat
 | `SIM_LEDS` | `1` | How many of its output_pin LEDs exist (0-5) |
 | `SIM_SPOOLMAN` | `push` | `off`, `readonly`, `push` or `pull` |
 | `SIM_PRINTING` | `0` | `1` starts `quick_cube.gcode`, or name a file |
+| `SIM_USB` | `0` | `1` starts with a simulated USB drive containing sample prints |
 | `SIM_ARGS` | | Any `fake_moonraker.py` flag, see below |
 | `SIM_WIFI` | `1` | `0` runs without the fake wpa_supplicant |
 | `SIM_WIFI_ARGS` | | Any `fake_wpa_supplicant.py` flag |
@@ -47,15 +54,14 @@ Point the screen's `[moonraker]` `host` and `port` at it, and set `thumbnail_pat
 | `SIM_CFG_OVERRIDE` | | Override file copied into the session |
 | `SIM_KEEP` | `0` | `1` keeps other UIs running, for side-by-side ports |
 
-Set `[ui] hide_spoolman: true` in the configuration to hide the global
-Spoolman tab; MMU Spoolman integration stays available. To try visibility
-settings with the simulator, put them in an override file and run
-`SIM_CFG_OVERRIDE=/path/to/grumpyscreen.ini ./sim.sh`.
-
-MMU detection needs no screen backend setting: `SIM_BACKEND=afc` and
-`SIM_BACKEND=hh` enable its navigation button automatically; `SIM_BACKEND=none`
-leaves it visible and disabled. Set `[ui] hide_mmu: true` to hide it entirely
-and disable MMU integration. Both visibility settings default to `false`.
+Navigation is detected automatically after Klipper is ready. Neither MMU nor
+Spoolman appears while waiting on the first startup. `SIM_BACKEND=afc` and
+`SIM_BACKEND=hh` add MMU to the main navigation, with Spoolman available from
+its panel's top-right shortcut. `SIM_BACKEND=none` adds Spoolman only when
+`SIM_SPOOLMAN` is not `off`; with both disabled, neither nav button appears.
+Once detected, the navigation slot stays in place through restarts, disabled
+while unavailable; the selected service does not change during that app session.
+There are no visibility flags to configure.
 
 Useful `SIM_ARGS` flags (`python3 tools/fake_moonraker.py --help` lists all):
 
@@ -74,6 +80,50 @@ Useful `SIM_ARGS` flags (`python3 tools/fake_moonraker.py --help` lists all):
 
 `fake_wpa_supplicant.py` starts joined to `HomeNet`; every secured network's password is `printer123`. `--fail wrong-key|assoc-reject|not-found` makes connects fail, `--known "SSID:psk"` seeds a saved network.
 
+The Network tab decodes WPA's escaped UTF-8 names for display and keeps the
+original SSID bytes when selecting or connecting. Non-text SSIDs keep their
+escaped display form. Cyrillic fallback glyphs are applied only to Wi-Fi
+network names in the list, connection title and delete confirmation: sizes
+12/16/18 on small screens and 20/26/28 on normal screens. Each build includes
+only its three Cyrillic font sizes. Other scripts still need matching font
+glyphs. Regenerate these assets with `python3 tools/make_ui_fonts.py`
+(`lv_font_conv@1.5.3`), using the Montserrat Medium TTF in the LVGL submodule.
+The generated files record its SHA256; `assets/LICENSE-Montserrat.txt` contains
+the font licence. The normal application build needs no font converter.
+
+Ordinary UI fonts are also selected per build: 12/14/16/18/22 for small
+printers and 16/20/24/26/28 for normal printers. The 16px normal-screen font
+is used by the compact print-card footer. Android and simulator builds with
+an explicit `SDL_RES` keep the full 12–28px range for other display sizes.
+The fixed 14px console font is shared by both printer sizes.
+
+### Wi-Fi scan timeouts
+
+To reproduce a scan that silently stops completing:
+
+```sh
+SIM_WIFI_ARGS="--scan-mode no-results" ./sim.sh
+```
+
+Open Settings → Network. The fake supplicant replies `OK` to `SCAN`, but sends
+no scan results or error events. The spinner should stop after
+`[ui] wifi_scan_timeout_sec` (15 seconds by default), showing the timeout error
+and Retry. Retrying times out again while this mode is enabled.
+
+Use `--scan-mode no-reply` to also suppress the `SCAN` command reply. This
+exercises the same UI timeout while the WPA worker waits for its own control
+request timeout and retries. Other commands, including `ATTACH` and `PING`,
+still work. Omitting `--scan-mode`, or choosing `normal`, restores normal scans.
+Both modes also work when running `fake_wpa_supplicant.py` on its own.
+
+The UI detects the missing completion; it cannot identify why supplicant or
+the driver stalled. GrumpyScreen logs `Wi-Fi scan timed out` at error level,
+so no debug setting is needed to see the timeout. In the simulator, look in
+the session's `screen-*.log`; `wpa.log` records which scan response or events
+were deliberately withheld. On a printer, diagnosing the underlying cause
+may require supplicant and kernel/driver logs, even if no error event reached
+the screen.
+
 ## Test prints
 
 `tools/sim_gcodes/` holds real Klipper gcode in OrcaSlicer's layout, with a short start and end sequence, embedded thumbnails and object labels. `tools/make_sim_gcodes.py` regenerates them.
@@ -89,24 +139,57 @@ Useful `SIM_ARGS` flags (`python3 tools/fake_moonraker.py --help` lists all):
 | `error_out_of_range.gcode` | Ends in Klipper's error state |
 | `no_object_labels.gcode`, `no_thumbnail.gcode` | Empty states |
 | `calibration/`, `spare_parts/` | Subfolders, a temperature tower and a long file name |
+| `cable_clip_PETG_6m32s.gcode`, `hex_knob_PLA_4m32s.gcode` | Orca-style material and duration suffixes |
+
+Run `SIM_USB=1 ./sim.sh`, then open **Print** to see the **Printer** and **USB**
+tabs. Select **USB** to see the drive's sample G-code files and thumbnails.
+The fake drive lives in the session's `gcodes/usb` directory. When running
+`fake_moonraker.py` directly, use `--usb`. If your `--gcodes` library already
+contains a `usb` directory, the simulator uses its contents, even if it's empty.
 
 The print panel displays a flat gallery: files inside these folders appear
-alongside files at the top level. USB files exposed by Moonraker in a G-code
-subfolder join the same gallery. Each card shows its thumbnail, name without its extension,
-estimated time and filament weight. Open a card to see its full relative path,
+alongside files at the top level. If Moonraker reports a `usb` directory
+at the G-code root, Printer and USB tabs appear, even if that directory is empty.
+Without USB, the gallery fills the panel with no tab header. Files
+under `usb/`, including nested subfolders, appear only in the USB tab. Each tab
+sorts files by modification time, newest first, and retains its own scroll
+position while switching tabs. Each card shows its thumbnail, model name,
+material, estimated print time and filament weight on the second line. For Orca-style names such as
+`pizza-Body_PLA_37m33s.gcode`, the caption is `pizza-Body` with `PLA` below it.
+The material and duration suffix is removed only when the whole pattern matches;
+other names keep their existing caption without the extension. Materials fall
+back to G-code metadata when no suffix is present. Time and weight come from
+G-code metadata; time uses two units at most (for example `37m33s` or `2h7m`).
+Open a card to see its full relative path,
 which distinguishes files with the same name in different folders. Visible cards
 show a small spinner while their previews load; it stops when loading finishes
-or fails. Off-screen cards do not animate.
+or fails. Names that exceed the card's width scroll horizontally; short names
+stay still. Long paths also scroll in the file-details modal. Off-screen cards do not animate.
 
-The Back tile has a reserved strip on the right of the gallery. Tap a card to
-open a modal with its preview and Back, Print and Delete image buttons. Delete's
-icon uses the danger colour. There is no
-long-press action. The Print entry is disabled while a job is printing or paused;
+Open Print from the left navigation, below Console and directly above Tools.
+The navigation stays visible beside the gallery, which uses the usual tile spacing
+and swipe scrolling without a scrollbar or a gallery Back button. The small
+480×272 screen fits three cards across; the normal 800×480 screen fits four.
+The cards use narrower previews and compact caption padding. Long material names
+scroll when needed, while time and weight stay in place.
+Hold a card for about 0.4 seconds to open a modal with its preview and Back,
+Print and Delete image buttons. Delete's icon uses the danger colour.
+The Print entry is disabled while a job is printing or paused;
 an active job also closes the gallery and any open file dialog.
+
+Large libraries keep only four rows of card widgets alive, reusing them as the
+gallery scrolls. The full scroll range and newest-first order are preserved,
+including the oldest files. Metadata and previews load for visible cards, with
+an open file dialog taking priority. Moonraker still returns the complete file
+list in one response; the panel does not create a widget for every filename.
 
 Loaded previews remain cached while the gallery is open. Deleting or uploading
 a file preserves the other cards and the scroll position. A changed file reloads
 its own preview; leaving the print panel releases the cache and decoded images.
+If Moonraker has not indexed a visible file, the panel requests a metadata scan
+to extract its preview, print time and filament weight. This also handles files
+on a newly mounted USB key. A failed scan stops loading and can be retried by
+opening the file again.
 
 ## Commands
 

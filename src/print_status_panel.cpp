@@ -31,9 +31,6 @@ PrintStatusPanel::PrintStatusPanel(KWebSocketClient &websocket_client,
   , resume_btn(buttons_cont, Icons::RESUME, "Resume", &PrintStatusPanel::_handle_callback, this)
   , cancel_btn(buttons_cont, Icons::CANCEL, "Cancel", &PrintStatusPanel::_handle_callback, this,
 	       "Cancel Print", "Do you want to cancel the print?", {"Back", "Cancel Print"})
-  , emergency_btn(buttons_cont, Icons::EMERGENCY, "Stop", &PrintStatusPanel::_handle_callback, this,
-		  "Emergency Stop", "Do you want to emergency stop?",
-                  {"Back", "Emergency Stop"})
   , back_btn(buttons_cont, Icons::BACK, "Back", &PrintStatusPanel::_handle_callback, this)
   , thumbnail_cont(lv_obj_create(status_cont))
   , thumbnail(lv_img_create(thumbnail_cont))
@@ -58,9 +55,6 @@ PrintStatusPanel::PrintStatusPanel(KWebSocketClient &websocket_client,
   , heater_bed_target(-1)
   , chamber_sensor_key_(Config::get_instance()->get<std::string>("/ui/chamber_temp_sensor"))
 {
-  emergency_btn.set_prompt_condition([] {
-    return Config::get_instance()->get<bool>("/ui/prompt_emergency_stop");
-  });
   // a full-screen overlay paints its own background; a plain
   // container is transparent scaffolding
   lv_obj_add_style(status_cont, &styles().screen, 0);
@@ -101,9 +95,9 @@ PrintStatusPanel::PrintStatusPanel(KWebSocketClient &websocket_client,
   lv_obj_clear_flag(buttons_cont, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(buttons_cont, LV_FLEX_FLOW_ROW);
 
-  // all seven actions on one row, Back on the far right, sharing the width
+  // All actions share one row, with Back on the far right.
   for (ButtonContainer *b : {&finetune_btn, &objects_btn, &pause_btn, &resume_btn,
-                             &cancel_btn, &emergency_btn, &back_btn}) {
+                             &cancel_btn, &back_btn}) {
     b->use_plain();
     lv_obj_set_height(b->get_container(), LV_PCT(100));
     lv_obj_set_flex_grow(b->get_container(), 1);
@@ -188,12 +182,20 @@ void PrintStatusPanel::reset() {
   active_extruder_.clear();
   heater_bed_target = -1;
 
-  // no preview until the next print's metadata arrives
+  // no preview until the next print's metadata arrives. Drop the finished print's decoded preview from LVGL's
+  // image cache as well: it is keyed by file name, so it would otherwise sit in RAM until evicted and a
+  // re-sliced file of the same name would keep showing the old picture.
   lv_obj_add_flag(thumbnail, LV_OBJ_FLAG_HIDDEN);
+  const void *old_src = lv_img_get_src(thumbnail);
+  const std::string old_thumbnail = lv_img_src_get_type(old_src) == LV_IMG_SRC_FILE
+      ? std::string(static_cast<const char *>(old_src)) : std::string();
   lv_img_set_src(thumbnail, NULL);
 
   mini_print_status.reset();
   mini_print_status.hide();
+  if (!old_thumbnail.empty()) {
+    lv_img_cache_invalidate_src(old_thumbnail.c_str());
+  }
 }
 
 void PrintStatusPanel::init(json &fan_cfgs) {
@@ -265,7 +267,7 @@ void PrintStatusPanel::populate() {
   if (!v.is_null()) {
     int new_value = static_cast<int>(v.template get<double>() * 100);
     lv_bar_set_value(progress_bar, new_value, LV_ANIM_ON);
-    lv_label_set_text(progress_label, fmt::format("{}%", new_value).c_str());
+    set_label_if_changed(progress_label, fmt::format("{}%", new_value).c_str());
     mini_print_status.update_progress(new_value);
   }
 
@@ -306,6 +308,9 @@ void PrintStatusPanel::handle_metadata(const std::string &gcode_file, json &j) {
     std::lock_guard<std::mutex> lock(lv_lock);
     const std::string img_path = "A:" + fullpath;
 
+    // reset() only drops the previous print's preview. This file may have been re-sliced under the same name
+    // while the print list (which caches the same source) was never refreshed, so always decode it afresh.
+    lv_img_cache_invalidate_src(img_path.c_str());
     lv_img_set_src(thumbnail, img_path.c_str());
     // as large as the cell leaves beside the progress bar, whole and in
     // proportion; a small bitmap is enlarged at most 2x so it stays crisp
@@ -438,7 +443,7 @@ void PrintStatusPanel::consume(json &j) {
   if (!v.is_null()) {
     int new_value = static_cast<int>(v.template get<double>() * 100);
     lv_bar_set_value(progress_bar, new_value, LV_ANIM_ON);
-    lv_label_set_text(progress_label, fmt::format("{}%", new_value).c_str());
+    set_label_if_changed(progress_label, fmt::format("{}%", new_value).c_str());
     mini_print_status.update_progress(new_value);
   }
 
@@ -517,8 +522,6 @@ void PrintStatusPanel::handle_callback(lv_event_t *event) {
   lv_obj_t *btn = lv_event_get_current_target(event);
   if (btn == back_btn.get_container()) {
     background();
-  } else if (btn == emergency_btn.get_container()) {
-    ws.send_jsonrpc("printer.emergency_stop");
   } else if (btn == pause_btn.get_container()) {
     if (!pause_btn.start_pressed_transition(2000)) {
       return;

@@ -148,7 +148,7 @@ ExtruderPanel::ExtruderPanel(KWebSocketClient &websocket_client,
 {
   lv_obj_move_background(panel_cont);
 
-  // The tab bar spans the screen; each page owns all of its controls.
+  // The tab bar spans the panel; each page owns all of its controls.
   lv_obj_set_style_pad_all(panel_cont, 0, 0);
   lv_obj_set_size(tabview, LV_PCT(100), LV_PCT(100));
   static lv_coord_t grid_panel_col_dsc[] = {LV_GRID_FR(1), (lv_coord_t)scale_w(90), LV_GRID_TEMPLATE_LAST};
@@ -192,21 +192,22 @@ ExtruderPanel::ExtruderPanel(KWebSocketClient &websocket_client,
     b->use_plain();
   }
 
-  // Cooldown and Back divide each page's right-hand column evenly.
+  // Back sits below Cooldown, at the bottom of each page's right-hand column.
   for (lv_obj_t *right_col : {load_right_col, extrude_right_col}) {
     lv_obj_set_grid_cell(right_col, LV_GRID_ALIGN_STRETCH, 1, 1, LV_GRID_ALIGN_STRETCH, 0, 2);
     lv_obj_set_flex_flow(right_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(right_col, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(right_col, 0, 0);
   }
   for (ButtonContainer *b : {&load_cooldown_btn, &load_back_btn,
                              &extrude_cooldown_btn, &extrude_back_btn}) {
     lv_obj_set_width(b->get_container(), LV_PCT(100));
-    lv_obj_set_height(b->get_container(), 0);
-    lv_obj_set_flex_grow(b->get_container(), 1);
+    lv_obj_set_height(b->get_container(), action_tile_h());
   }
 
-  // Load / Unload: the pair side by side, the temperature presets beneath.
-  static lv_coord_t grid_load_row_dsc[] = {LV_GRID_FR(6), LV_GRID_FR(6), LV_GRID_TEMPLATE_LAST};
+  // Load / Unload: the pair side by side, with the temperature keys seated on
+  // the same bottom edge as Back, as on the Extrude / Retract tab.
+  static lv_coord_t grid_load_row_dsc[] = {LV_GRID_FR(1), LV_GRID_CONTENT, LV_GRID_TEMPLATE_LAST};
   static lv_coord_t grid_load_col_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
   lv_obj_set_grid_dsc_array(load_cont, grid_load_col_dsc, grid_load_row_dsc);
   lv_obj_set_grid_cell(load_btn.get_container(), LV_GRID_ALIGN_STRETCH, 0, 1,
@@ -214,7 +215,8 @@ ExtruderPanel::ExtruderPanel(KWebSocketClient &websocket_client,
   lv_obj_set_grid_cell(unload_btn.get_container(), LV_GRID_ALIGN_STRETCH, 1, 1,
                        LV_GRID_ALIGN_STRETCH, 0, 1);
   lv_obj_set_grid_cell(load_temp_selector.get_container(), LV_GRID_ALIGN_STRETCH, 0, 2,
-                       LV_GRID_ALIGN_STRETCH, 1, 1);
+                       LV_GRID_ALIGN_END, 1, 1);
+  load_temp_selector.seat_at_row_bottom();
 
   // Extrude / Retract: the pair stacked on the left, three selectors beside them.
   static lv_coord_t grid_extrude_row_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1),
@@ -399,9 +401,9 @@ void ExtruderPanel::handle_callback(lv_event_t *e) {
     
   } else if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
     lv_obj_t *btn = lv_event_get_current_target(e);
-
     if (btn == load_back_btn.get_container() || btn == extrude_back_btn.get_container()) {
-      lv_obj_move_background(panel_cont);
+      background();
+      return;
     }
 
     Config *conf = Config::get_instance();

@@ -43,10 +43,11 @@ LedPanel::LedPanel(KWebSocketClient &websocket_client, std::mutex &lock)
   manage_scroll(leds_cont);
   lv_obj_set_size(side_cont, scale_w(84), lv_pct(100));
   lv_obj_set_flex_flow(side_cont, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(side_cont, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
   for (ButtonContainer *b : {&all_on_btn, &all_off_btn, &back_btn}) {
     b->use_plain();
     lv_obj_set_width(b->get_container(), lv_pct(100));
-    lv_obj_set_flex_grow(b->get_container(), 1);  // the three share the column
+    lv_obj_set_height(b->get_container(), action_tile_h());
   }
   ws.register_notify_update(this);
 }
@@ -255,7 +256,7 @@ void LedPanel::toggle_single_led() {
 void LedPanel::handle_callback(lv_event_t *event) {
   lv_obj_t *btn = lv_event_get_current_target(event);
   if (btn == back_btn.get_container()) {
-    lv_obj_move_background(ledpanel_cont);
+    background();
   } else if (btn == all_off_btn.get_container() || btn == all_on_btn.get_container()) {
     const bool on = btn == all_on_btn.get_container();
     for (auto &l : leds) {

@@ -9,8 +9,10 @@
 # /tmp/grumpy-sim-$SIM_PORT (logs too); nothing outside it is touched.
 #
 #   SIM_BACKEND=hh SIM_LANES=8 ./sim.sh
+#   SIM_USB=1 ./sim.sh
 #   SIM_CFG_OVERRIDE=/path/to/grumpyscreen.ini ./sim.sh
 #   SIM_ARGS="--extruders 2 --rgb-led --update nightly" ./sim.sh
+#   SIM_WIFI_ARGS="--scan-mode no-results" ./sim.sh
 #   python3 tools/fake_moonraker.py --help      # every SIM_ARGS flag
 set -e
 cd "$(dirname "$0")"
@@ -27,6 +29,9 @@ BIN="${SIM_BUILD:-build/sdl-small}/bin/grumpyscreen"
 
 ARGS=(--port "$PORT" --lanes "${SIM_LANES:-4}" --backend "${SIM_BACKEND:-afc}"
       --fans "${SIM_FANS:-1}" --leds "${SIM_LEDS:-1}" --spoolman "${SIM_SPOOLMAN:-push}")
+if [ "${SIM_USB:-0}" = 1 ]; then
+    ARGS+=(--usb)
+fi
 case "${SIM_PRINTING:-0}" in
     0) ;;
     1) ARGS+=(--printing) ;;
@@ -73,6 +78,8 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 echo "[sim] moonraker on $PORT (${ARGS[*]}), session $SESSION"
+SCREEN_LOG="$SESSION/screen-$(date +%Y%m%d-%H%M%S)-$$.log"
+echo "[sim] screen output: $SCREEN_LOG"
 
 # settings the UI saves stay in the session; a GUI restart (settings, factory
 # reset, shutdown) brings it straight back
@@ -83,6 +90,8 @@ if [ -n "${SIM_CFG_OVERRIDE:-}" ]; then
 fi
 while true; do
     rm -f "$SESSION/restart-gui"
-    CONFIG_FILE="$SIM_CFG" "$BIN" || true
+    SCREEN_STATUS=0
+    CONFIG_FILE="$SIM_CFG" bash tools/run_sim_screen.sh "$SCREEN_LOG" "$BIN" || SCREEN_STATUS=$?
     [ -f "$SESSION/restart-gui" ] || break
 done
+exit "$SCREEN_STATUS"

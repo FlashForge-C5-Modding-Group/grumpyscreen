@@ -36,7 +36,7 @@ class MainPanel : public NotifyConsumer {
   bool consume_while_asleep() const { return true; }
   void init(json &data);
   void subscribe();
-  void enable_spoolman();
+  void set_spoolman_available(bool available);
   void enable_mmu();
   void disable_mmu();
   void set_firmware_restart_available(bool available);
@@ -59,8 +59,8 @@ class MainPanel : public NotifyConsumer {
   void handle_extrude_cb(lv_event_t *event);
   void handle_fanpanel_cb(lv_event_t *event);
   void handle_ledpanel_cb(lv_event_t *event);
-  void handle_print_cb(lv_event_t *event);
   void handle_emergency_cb(lv_event_t *event);
+  void handle_print_cb(lv_event_t *event);
 
   lv_obj_t *create_button(lv_obj_t *parent,
 			  const void *btn_img,
@@ -92,18 +92,22 @@ class MainPanel : public NotifyConsumer {
     panel->handle_ledpanel_cb(event);
   };
 
-  static void _handle_print_cb(lv_event_t *event) {
-    MainPanel *panel = (MainPanel*)event->user_data;
-    panel->handle_print_cb(event);
-  };
-
   static void _handle_emergency_cb(lv_event_t *event) {
       MainPanel *panel = (MainPanel*)event->user_data;
       panel->handle_emergency_cb(event);
     };
 
+  static void _handle_print_cb(lv_event_t *event) {
+    MainPanel *panel = (MainPanel*)event->user_data;
+    panel->handle_print_cb(event);
+  };
+
  private:
   void update_print_button();
+  void update_filament_tab();
+  void ensure_filament_tab();
+  void layout_navigation();
+  void show_home();
   void create_main(lv_obj_t *parent);
   static void _tabview_event_cb(lv_event_t *e);
   static void _draw_tab_icon(lv_event_t *e);
@@ -114,10 +118,12 @@ class MainPanel : public NotifyConsumer {
   LedPanel led_panel;
   lv_obj_t *tabview;
   lv_obj_t *main_tab;
-  // NULL when MMU is hidden; otherwise the tab exists from startup and
-  // its button stays disabled until the backend is detected
-  lv_obj_t *mmu_tab;
-  lv_obj_t *spoolman_tab;
+  // Added on first MMU or Spoolman detection, with MMU checked first.
+  // The selected service and its slot stay fixed for this app session.
+  lv_obj_t *filament_tab;
+  bool filament_is_mmu = false;
+  bool mmu_available = false;
+  bool spoolman_available = false;
   lv_area_t tab_icon_area{};
   lv_obj_t *console_tab;
   ConsolePanel console_panel;
@@ -133,6 +139,7 @@ class MainPanel : public NotifyConsumer {
   MmuPanel *mmu_panel;
 
   lv_obj_t *temp_cont;
+  lv_obj_t *actions_cont;
   // lv_chart draws primary-Y tick labels outside its own left edge, so the
   // chart lives inside this box and the labels land in the box's padding
   lv_obj_t *temp_chart_box;

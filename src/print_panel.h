@@ -13,16 +13,18 @@
 
 class PrintPanel : public NotifyConsumer {
  public:
-  PrintPanel(KWebSocketClient &ws, std::mutex &lv_lock, PrintStatusPanel &ps, MmuPanel *mmu);
+  PrintPanel(KWebSocketClient &ws, std::mutex &lv_lock, PrintStatusPanel &ps, MmuPanel *mmu,
+             lv_obj_t *parent = NULL);
   ~PrintPanel();
 
   void consume(json &data);
-  void populate_files(json &data);
+  void populate_files(json &data, bool usb_available);
   void subscribe();
   void foreground();
   void background();
   lv_obj_t *get_container() { return files_cont; }
   static bool printer_busy();
+  std::function<void()> print_started;
   void handle_callback(lv_event_t *event);
   void handle_back_btn(lv_event_t *event);
   void handle_print_callback(lv_event_t *event);
@@ -66,17 +68,27 @@ class PrintPanel : public NotifyConsumer {
     std::string path;
     lv_obj_t *container;
     lv_obj_t *preview;
+    lv_obj_t *material;
     lv_obj_t *time;
     lv_obj_t *weight;
     bool requested = false;
     bool loading = true;
     lv_obj_t *loading_spinner = NULL;
+    std::string filename_material;
+    lv_obj_t *name = NULL;
   };
 
-  void show_files();
+  void show_files(int scroll_y);
+  FileTile create_tile(int width, int height);
+  void assign_tile(FileTile &tile, const PrintFile &file);
+  size_t tile_offset_for_scroll(int scroll_y, size_t tile_count) const;
+  void update_visible_tiles();
+  void update_source_tabs(bool usb_available);
+  void select_source();
+  void finish_refresh();
   void clear_files();
   void update_tile(FileTile &tile, const PrintFile &file);
-  void update_tile_spinners();
+  void update_tile_animations();
   void stop_tile_spinner(FileTile &tile);
   void invalidate_thumbnail(const PrintFile &file);
   void show_browser();
@@ -91,6 +103,9 @@ class PrintPanel : public NotifyConsumer {
   KWebSocketClient &ws;
   lv_obj_t *files_cont;
   lv_obj_t *spinner;
+  lv_obj_t *source_tabs = NULL;
+  lv_obj_t *printer_tab = NULL;
+  lv_obj_t *usb_tab = NULL;
   lv_obj_t *browser_view;
   lv_obj_t *file_grid;
   lv_obj_t *file_view;
@@ -99,15 +114,26 @@ class PrintPanel : public NotifyConsumer {
   ButtonContainer close_btn;
   ButtonContainer print_btn;
   ButtonContainer delete_btn;
-  ButtonContainer back_btn;
   std::map<std::string, PrintFile> files;
   PrintFile *cur_file;
   FilePanel file_panel;
   PrintStatusPanel &print_status;
   MmuPanel *mmu;
   std::vector<FileTile> tiles;
+  std::vector<std::string> file_order;
+  lv_obj_t *scroll_extent = NULL;
+  size_t tile_offset = 0;
+  int tile_columns = 0;
+  int tile_width = 0;
+  int tile_height = 0;
+  bool updating_tiles = false;
   uint64_t view_generation = 0;
+  uint64_t refresh_generation = 0;
+  bool usb_available = false;
+  bool active_usb = false;
+  int source_scroll_y[2] = {0, 0};
   bool metadata_pending = false;
+  bool detail_requested = false;
   bool refreshing_files;
   bool refresh_pending;
   bool visible;

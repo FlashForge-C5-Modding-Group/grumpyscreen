@@ -25,7 +25,7 @@ WARNINGS		:= -Wall -Wextra -Wno-unused-function -Wno-error=strict-prototypes -Wp
 					-Wno-unused-value -Wno-unused-parameter -Wno-missing-field-initializers -Wuninitialized -Wmaybe-uninitialized -Wall -Wextra -Wno-unused-parameter \
 					-Wno-missing-field-initializers -Wtype-limits -Wsizeof-pointer-memaccess -Wno-format-nonliteral -Wpointer-arith -Wno-cast-qual \
 					-Wunreachable-code -Wno-switch-default -Wreturn-type -Wmultichar -Wformat-security -Wno-sign-compare
-CFLAGS 			?= -O3 -g0 -MD -MP -I$(LVGL_DIR)/ $(WARNINGS)
+CFLAGS 			?= -O3 -g0 -ffunction-sections -fdata-sections -MD -MP -I$(LVGL_DIR)/ $(WARNINGS)
 DEPS_KEY		?= $(if $(CROSS_COMPILE),$(patsubst %-,%,$(CROSS_COMPILE)),native)
 DEPS_DIR		?= build/deps/$(DEPS_KEY)
 DEPS_LIB_DIR	= $(DEPS_DIR)/lib
@@ -33,7 +33,7 @@ LIBHV_A			= $(DEPS_LIB_DIR)/libhv.a
 WPA_CLIENT_A	= $(DEPS_LIB_DIR)/libwpa_client.a
 LIBHV_INPUTS	:= $(shell find libhv \( -path libhv/include -o -path libhv/lib \) -prune -o -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name 'Makefile*' -o -name 'config.mk' \) -print)
 WPA_CLIENT_INPUTS := $(shell find wpa_supplicant -type f \( -name '*.c' -o -name '*.h' -o -name 'Makefile*' -o -name '.config' \))
-LDFLAGS 		?= -static -lm -L$(DEPS_LIB_DIR) -l:libhv.a -latomic -lpthread -L$(DEPS_LIB_DIR) -l:libwpa_client.a -lstdc++fs
+LDFLAGS 		?= -static -Wl,--gc-sections -lm -L$(DEPS_LIB_DIR) -l:libhv.a -latomic -lpthread -L$(DEPS_LIB_DIR) -l:libwpa_client.a -lstdc++fs
 BIN 			= grumpyscreen
 BUILD_DIR 		?= ./build
 BUILD_OBJ_DIR 	= $(BUILD_DIR)/obj
@@ -158,7 +158,7 @@ AOBJS 			= $(ASRCS:.S=$(OBJEXT))
 COBJS 			= $(CSRCS:.c=$(OBJEXT))
 
 MAINOBJ 		= $(MAINSRC:.cpp=$(OBJEXT))
-DEPS                    = $(addprefix $(BUILD_OBJ_DIR)/, $(patsubst %.o, %.d, $(MAINOBJ)))
+DEPS                    = $(addprefix $(BUILD_OBJ_DIR)/, $(patsubst %.o, %.d, $(MAINOBJ) $(COBJS)))
 
 OBJS 			= $(AOBJS) $(COBJS) $(MAINOBJ)
 TARGET 			= $(addprefix $(BUILD_OBJ_DIR)/, $(patsubst ./%, %, $(OBJS)))
@@ -182,7 +182,7 @@ DEFINES				+= -D GUPPY_SDL -D USE_SDL=1
 # a resolution no board ships yet; without it the window is the panel the build
 # is for.
 ifdef SDL_RES
-DEFINES				+= -D SDL_HOR_RES=$(word 1,$(subst x, ,$(SDL_RES))) -D SDL_VER_RES=$(word 2,$(subst x, ,$(SDL_RES)))
+DEFINES				+= -D GUPPY_CUSTOM_SCREEN -D SDL_HOR_RES=$(word 1,$(subst x, ,$(SDL_RES))) -D SDL_VER_RES=$(word 2,$(subst x, ,$(SDL_RES)))
 else ifdef GUPPY_SMALL_SCREEN
 DEFINES				+= -D SDL_HOR_RES=480 -D SDL_VER_RES=272
 else
@@ -268,10 +268,12 @@ test-notification-banner: $(LVGL_TEST_OBJS) $(BUILD_OBJ_DIR)/src/notification_ba
 MMU_TEST_OBJS = $(filter-out $(BUILD_OBJ_DIR)/src/main.o,$(TARGET))
 .PHONY: test-mmu-lifecycle
 test-mmu-lifecycle: libhv.a wpaclient $(MMU_TEST_OBJS)
-	@$(CXX) -std=c++17 -I./src $(INC) $(DEFINES) tests/test_mmu_lifecycle.cpp $(MMU_TEST_OBJS) $(LDFLAGS) $(LDLIBS) -o $(BUILD_DIR)/test_mmu_lifecycle
+	@$(CXX) -std=c++17 -I./src $(INC) $(DEFINES) tests/test_mmu_lifecycle.cpp $(filter-out $(BUILD_OBJ_DIR)/src/websocket_client.o,$(MMU_TEST_OBJS)) $(LDFLAGS) $(LDLIBS) -o $(BUILD_DIR)/test_mmu_lifecycle
 	$(BUILD_DIR)/test_mmu_lifecycle
 	$(BUILD_DIR)/test_mmu_lifecycle --startup
-	$(BUILD_DIR)/test_mmu_lifecycle --hidden
+	$(BUILD_DIR)/test_mmu_lifecycle --spoolman
+	$(BUILD_DIR)/test_mmu_lifecycle --small
+	$(BUILD_DIR)/test_mmu_lifecycle --spoolman-small
 
 .PHONY: test-prompt-panel
 test-prompt-panel: libhv.a wpaclient $(MMU_TEST_OBJS)
@@ -286,7 +288,14 @@ test-print-panel: libhv.a wpaclient $(MMU_TEST_OBJS)
 	$(BUILD_DIR)/test_print_panel
 	$(BUILD_DIR)/test_print_panel --small
 
-test: libhv.a test-console-font test-notification-banner test-mmu-lifecycle test-prompt-panel test-print-panel
+.PHONY: test-wifi-panel
+# Wi-Fi font sizes are selected at compile time. Run a separate
+# GUPPY_SMALL_SCREEN=true build to exercise the small-screen variant.
+test-wifi-panel: libhv.a wpaclient $(MMU_TEST_OBJS)
+	@$(CXX) -std=c++17 -I./src $(INC) $(DEFINES) tests/test_wifi_panel.cpp $(filter-out $(BUILD_OBJ_DIR)/src/wpa_event.o $(BUILD_OBJ_DIR)/src/net_utils.o,$(MMU_TEST_OBJS)) $(LDFLAGS) $(LDLIBS) -o $(BUILD_DIR)/test_wifi_panel
+	$(BUILD_DIR)/test_wifi_panel
+
+test: libhv.a test-console-font test-notification-banner test-mmu-lifecycle test-prompt-panel test-print-panel test-wifi-panel
 	@mkdir -p $(BUILD_DIR)
 	g++ -std=gnu++17 -O2 -I./src -I$(DEPS_DIR)/include/ tests/test_config.cpp -o $(BUILD_DIR)/test_config
 	$(BUILD_DIR)/test_config

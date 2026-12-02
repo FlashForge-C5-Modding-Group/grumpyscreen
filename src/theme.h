@@ -3,6 +3,7 @@
 
 #include "lvgl/lvgl.h"
 
+#include <cstring>
 #include <string>
 
 // The one place the UI's look is defined.
@@ -58,9 +59,9 @@ int scale_h(int px);
 // squares and circles follow the tighter axis so they stay round
 int scale_r(int px);
 
-// snap to the smallest enabled montserrat (12..28) that fits the scaled size.
-// At 480x272 every lookup returns px unchanged; at 800x480 12/14/16/18 land on
-// 20/24/26/28, so the size hierarchy survives the trip.
+// Snap to the smallest enabled Montserrat that fits the scaled size.
+// Small printers carry 12/14/16/18/22; normal printers carry 16/20/24/26/28.
+// At 800x480, 10/12/14/16/18 map to 16/20/24/26/28.
 const lv_font_t *scale_font(int px);
 
 // the one spacing token: screen edges, headers, rows, cards. Also the default
@@ -165,12 +166,18 @@ void refresh_scroll(lv_obj_t *scrollee);
 // this LVGL does not refresh a REAL-mode image's box on zoom, and a stale box
 // tiles the drawing inside it. Returns the zoom applied.
 int fit_img(lv_obj_t *img, int w, int h, int max_zoom = LV_IMG_ZOOM_NONE);
+// Action tiles share one icon size, with smaller controls allowed to fit it down.
+int fit_action_icon(lv_obj_t *img, int w, int h);
 // an LV_EVENT_SIZE_CHANGED handler: fits the target's first child (an image)
 // to the target's content height, for a card whose icon is its first child
 void fit_first_icon(lv_event_t *e);
 
 // the height of anything a finger taps: buttons, list rows, entry lines
 int touch_h();
+// Shared image size for icon-and-label action buttons on every panel.
+int action_icon_size();
+// Height of an icon-and-label action tile.
+int action_tile_h();
 // a finger-sized slider's track height; no slider in the UI is taller, so the
 // shared slider style insets every track by this one's knob overhang
 int slider_h();
@@ -187,6 +194,8 @@ lv_obj_t *create_row(lv_obj_t *parent);
 // screen when parent is NULL), padded by gap() all round, no scrolling. The
 // caller still hides it / moves it to the background as its lifecycle needs.
 lv_obj_t *create_screen(lv_obj_t *parent);
+// Create a loading overlay when needed; deleting it also stops its animations.
+void set_loading_spinner(lv_obj_t *parent, lv_obj_t *&spinner, bool loading);
 // shared chrome for tabviews embedded inside a top-level page, such as System
 // and Settings. The parent panel owns sizing and tab padding.
 void style_embedded_tabview(lv_obj_t *tabview);
@@ -198,6 +207,16 @@ void set_btn_label(lv_obj_t *btn, const char *text);
 // something the label cannot: red for a verb that moves filament out, the
 // accent for a setting that is currently on. Disabled ones all look the same.
 void set_action_btn(lv_obj_t *btn, bool enabled, lv_color_t enabled_colour);
+
+// lv_label_set_text() always reallocates the text and invalidates the label, even for identical text, which
+// costs a framebuffer redraw. For values pushed on every status update (most of them unchanged) only call it
+// when the text really differs. (lv_bar_set_value and lv_arc_set_value already return early on an equal value.)
+inline void set_label_if_changed(lv_obj_t *label, const char *text) {
+  const char *current = lv_label_get_text(label);
+  if (current == NULL || std::strcmp(current, text) != 0) {
+    lv_label_set_text(label, text);
+  }
+}
 
 }  // namespace Theme
 

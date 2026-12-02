@@ -15,7 +15,7 @@
 #ifdef GUPPY_SDL
 #include <cstdlib>
 #endif
-#ifndef GUPPY_SDL
+#if !defined(GUPPY_SDL) && !defined(OS_ANDROID)
 #include <poll.h>
 
 // lv_drivers' touch device; -1 when it could not be opened
@@ -26,6 +26,19 @@ namespace fs = std::experimental::filesystem;
 
 namespace {
 constexpr double calibration_version = 2.0;
+
+bool animations_paused = false;
+lv_timer_cb_t animation_timer_cb = nullptr;
+
+void handle_animation_timer(lv_timer_t *timer) {
+  if (animations_paused) {
+    // Adding or removing an animation can resume this timer inside another
+    // LVGL timer callback, after the loop has already paused it.
+    lv_timer_pause(timer);
+    return;
+  }
+  animation_timer_cb(timer);
+}
 
 #if defined(GUPPY_FBDEV) && !defined(COSMOS)
 std::string backlight_dir;
@@ -61,9 +74,8 @@ KWebSocketClient GuppyScreen::ws(NULL);
 std::mutex GuppyScreen::lv_lock;
 
 GuppyScreen::GuppyScreen()
-  : spoolman_panel((!SpoolmanPanel::hidden() || MmuPanel::enabled())
-                       ? std::make_unique<SpoolmanPanel>(ws, lv_lock) : nullptr)
-  , mmu_panel(MmuPanel::enabled() ? std::make_unique<MmuPanel>(ws, lv_lock) : nullptr)
+  : spoolman_panel(std::make_unique<SpoolmanPanel>(ws, lv_lock))
+  , mmu_panel(std::make_unique<MmuPanel>(ws, lv_lock))
 #ifdef MMU_BACKEND_AFC
   , afc_backend(mmu_panel != nullptr ? std::make_unique<AfcBackend>(ws) : nullptr)
 #endif
@@ -73,10 +85,6 @@ GuppyScreen::GuppyScreen()
   , main_panel(ws, lv_lock, spoolman_panel.get(), mmu_panel.get())
   , init_panel(main_panel, lv_lock)
 {
-  if (mmu_panel == nullptr) {
-    main_panel.create_panel();
-    return;
-  }
 #ifdef MMU_BACKEND_AFC
   if (afc_backend != nullptr) {
     mmu_panel->add_backend(afc_backend.get());
@@ -230,6 +238,10 @@ void GuppyScreen::loop() {
 #endif
 
     lv_lock.lock();
+#ifndef OS_ANDROID
+    // Network callbacks can add animations between loop iterations.
+    pause_animations(is_sleeping.load());
+#endif
     const uint32_t time_till_next = lv_timer_handler();
 
 #ifdef OS_ANDROID
@@ -307,18 +319,16 @@ void GuppyScreen::loop() {
         }
       }
     }
+    pause_animations(is_sleeping.load());
 #endif
 
     lv_lock.unlock();
 
-    // LVGL says when the next timer is due; polling every 5 ms woke the
-    // process 200 times a second whether anything needed doing or not. Wait
-    // for that timer instead. Ten milliseconds is the shortest timer in the
-    // loop (SDL's event poll), and the cap keeps network updates that need
-    // the lock from waiting longer than a frame.
-    // Without SDL the shortest timer is LVGL's refresh, so a frame is enough.
-    // Asleep, touch reads are paused too and the loop waits on the touch
-    // device itself (see pause_touch_reads).
+    // Wait until LVGL's next timer is due, capped at one display frame so
+    // updates from the network thread are rendered promptly. SDL also needs
+    // its event poll serviced every 10 ms. The lock is released while waiting.
+    // Asleep nothing has to be shown promptly, and touch reads are paused, so
+    // the loop waits on the touch device itself, up to 100 ms at a time.
 #ifdef GUPPY_SDL
     const uint32_t awake_wait = 10;
 #else
@@ -332,8 +342,11 @@ void GuppyScreen::loop() {
     else if (wait_ms > max_wait) {
       wait_ms = max_wait;
     }
-#ifndef GUPPY_SDL
+#if !defined(GUPPY_SDL) && !defined(OS_ANDROID)
     if (is_sleeping.load() && evdev_fd >= 0) {
+      if (time_till_next > wait_ms) {
+        wait_ms = time_till_next < 100 ? time_till_next : 100;
+      }
       struct pollfd touch = {evdev_fd, POLLIN, 0};
       const int ready = poll(&touch, 1, wait_ms);
       if (ready > 0 && (touch.revents & POLLIN)) {
@@ -349,29 +362,46 @@ void GuppyScreen::loop() {
   }
 }
 
+// Called under lv_lock. Asleep, nothing is drawn: the display refresh timer
+// and touch reads pause (pause_touch_reads). The animation timer is
+// pause_animations's, which the loop calls every pass.
 void GuppyScreen::pause_while_asleep(bool pause) {
   lv_disp_t *disp = lv_disp_get_default();
-  lv_timer_t *timers[] = {disp != NULL ? disp->refr_timer : NULL, lv_anim_get_timer()};
-  for (lv_timer_t *t : timers) {
-    if (t == NULL) {
-      continue;
-    }
+  if (disp != NULL && disp->refr_timer != NULL) {
     if (pause) {
-      lv_timer_pause(t);
+      lv_timer_pause(disp->refr_timer);
     }
     else {
-      lv_timer_resume(t);
+      lv_timer_resume(disp->refr_timer);
     }
   }
   pause_touch_reads(pause);
 }
 
+// Called under lv_lock. Pause only the animation timer; input, network-driven
+// UI updates and other LVGL timers must keep working while the screen sleeps.
+void GuppyScreen::pause_animations(bool pause) {
+  lv_timer_t *timer = lv_anim_get_timer();
+  if (timer->timer_cb != &handle_animation_timer) {
+    animation_timer_cb = timer->timer_cb;
+    lv_timer_set_cb(timer, &handle_animation_timer);
+  }
+  const bool was_paused = animations_paused;
+  animations_paused = pause;
+  if (pause) {
+    lv_timer_pause(timer);
+  } else if (was_paused && lv_anim_count_running() > 0) {
+    lv_timer_resume(timer);
+    lv_timer_ready(timer);
+  }
+}
+
 // LVGL reads the touch panel every LV_INDEV_DEF_READ_PERIOD (30 ms), which
 // would wake the loop 33 times a second while the display sleeps. Asleep, the
 // loop waits on the touch device instead, and resuming reads it at once, so a
-// waking touch is seen pressed while the cover still catches it.
+// waking touch is seen pressed while the screen saver still catches it.
 void GuppyScreen::pause_touch_reads(bool pause) {
-#ifndef GUPPY_SDL
+#if !defined(GUPPY_SDL) && !defined(OS_ANDROID)
   if (evdev_fd < 0) {
     return; // nothing to wait on, so keep reading
   }
